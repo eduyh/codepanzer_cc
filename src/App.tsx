@@ -3083,16 +3083,14 @@ export function App() {
                 className="btn-play"
                 onClick={handleTogglePlay}
               >
-                {isPlaying ? <Pause size={16} /> : <Play size={16} />}
+                {isPlaying ? <Pause size={14} /> : <Play size={14} />}
                 {isPlaying
                   ? '一時停止'
                   : battleState.status === 'finished'
                     ? gameMode === 'learning'
                       ? '再実行'
-                      : '再戦スタート'
-                    : gameMode === 'learning'
-                      ? '実行スタート'
-                      : 'バトル開始'}
+                      : '再戦'
+                    : 'スタート'}
               </button>
 
               <button
@@ -3102,7 +3100,7 @@ export function App() {
                 disabled={battleState.status === 'finished'}
                 title="1 Tick (1/20秒) だけ進めてチップ実行を確認"
               >
-                <SkipForward size={15} /> 1 Tick進む
+                <SkipForward size={14} /> 1Tick
               </button>
 
               <button
@@ -3111,13 +3109,14 @@ export function App() {
                 onClick={() => resetBattleWith(currentPlayerBp, currentEnemyList)}
                 title="バトルを初期状態にリセット"
               >
-                <RotateCcw size={15} /> リセット
+                <RotateCcw size={14} /> リセット
               </button>
             </div>
 
             <div className="speed-controls">
-              <Cpu size={14} />
-              <span>再生速度:</span>
+              <span className="speed-label" title="再生速度">
+                <Cpu size={13} /> 速度
+              </span>
               {[
                 { value: 0.25, label: 'slow' },
                 { value: 0.5, label: 'normal' },

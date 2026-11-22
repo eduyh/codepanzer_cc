@@ -2624,38 +2624,88 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 8px 12px;
+  padding: 7px 10px;
 }
 
-.playback-left,
+.playback-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.playback-bar .playback-left button {
+  height: 32px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  line-height: 1;
+  gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.playback-bar .playback-left .btn-play {
+  min-width: 96px;
+  padding: 0 12px;
+}
+
+.playback-bar svg {
+  flex-shrink: 0;
+}
+
 .speed-controls {
   display: flex;
   align-items: center;
-  gap: 8px;
-}
-
-.speed-controls {
-  font-size: 12px;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11.5px;
   color: var(--text-muted);
 }
 
+.speed-controls > span,
+.speed-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-right: 2px;
+}
+
 .spd-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
   background: var(--bg-base);
   border: 1px solid var(--border);
   border-radius: 5px;
-  padding: 4px 8px;
+  padding: 0 8px;
   font-size: 11.5px;
+  line-height: 1;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .spd-btn.active {
   background: var(--bg-surface);
   border-color: var(--sky);
   color: var(--sky);
+}
+
+.bf-playback-bar .speed-controls .mini-btn {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* Modals */
@@ -3455,6 +3505,21 @@ button {
   padding: 5px 10px;
 }
 
+.app-shell.ui-scale-large .playback-bar .playback-left button {
+  height: 34px;
+  font-size: 13px;
+}
+
+.app-shell.ui-scale-large .playback-bar .playback-left .btn-play {
+  min-width: 102px;
+}
+
+.app-shell.ui-scale-large .playback-bar .spd-btn,
+.app-shell.ui-scale-large .playback-bar .speed-controls .mini-btn {
+  height: 30px;
+  font-size: 12px;
+}
+
 .app-shell.ui-scale-large .battle-ctrl-item,
 .app-shell.ui-scale-large .battle-ctrl-item select,
 .app-shell.ui-scale-large .seed-input,
@@ -3633,6 +3698,21 @@ button {
   padding: 6px 11px;
 }
 
+.app-shell.ui-scale-xlarge .playback-bar .playback-left button {
+  height: 36px;
+  font-size: 14px;
+}
+
+.app-shell.ui-scale-xlarge .playback-bar .playback-left .btn-play {
+  min-width: 110px;
+}
+
+.app-shell.ui-scale-xlarge .playback-bar .spd-btn,
+.app-shell.ui-scale-xlarge .playback-bar .speed-controls .mini-btn {
+  height: 32px;
+  font-size: 12.5px;
+}
+
 .app-shell.ui-scale-xlarge .battle-ctrl-item,
 .app-shell.ui-scale-xlarge .battle-ctrl-item select,
 .app-shell.ui-scale-xlarge .seed-input,
@@ -3778,9 +3858,18 @@ button {
   flex-wrap: wrap;
 }
 
-.mobile-play-btn {
-  padding: 5px 10px;
+.mobile-sticky-playback button {
+  height: 28px;
+  padding: 0 9px;
   font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mobile-sticky-playback .mobile-play-btn {
+  min-width: 68px;
+  padding: 0 10px;
 }
 
 .mobile-sticky-jumps .mini-btn {
@@ -4094,10 +4183,21 @@ html:has(.app-shell.mobile-layout) #root {
   padding: 8px 10px;
 }
 
-.app-shell.mobile-layout .playback-left,
+.app-shell.mobile-layout .playback-left {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr 1fr;
+  gap: 6px;
+  width: 100%;
+}
+
+.app-shell.mobile-layout .playback-left .btn-play {
+  min-width: 0;
+}
+
 .app-shell.mobile-layout .speed-controls {
   flex-wrap: wrap;
-  justify-content: space-between;
+  justify-content: flex-start;
+  gap: 5px;
 }
 
 .app-shell.mobile-layout .result-card {
