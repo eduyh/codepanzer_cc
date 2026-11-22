@@ -3093,13 +3093,13 @@ describe('Learning Mode Lesson 4 missions (4-1 to 4-6) & full 24-mission curricu
   });
 
   it('tracks semantic gameVersion across Python, gatekeeper, share codes, and environment dumps', () => {
-    expect(CURRENT_GAME_VERSION).toBe('2.0.1');
-    expect(compareSemver('2.0.2', '2.0.1')).toBe(1);
-    expect(compareSemver('2.0.1', '2.0.1')).toBe(0);
-    expect(compareSemver('2.0.0', '2.0.1')).toBe(-1);
-    expect(isNewerGameVersion('2.0.2', '2.0.1')).toBe(true);
-    expect(isNewerGameVersion('2.0.1', '2.0.1')).toBe(false);
-    expect(isNewerGameVersion('1.5.19', '2.0.1')).toBe(false);
+    expect(CURRENT_GAME_VERSION).toBe('2.0.2');
+    expect(compareSemver('2.0.3', '2.0.2')).toBe(1);
+    expect(compareSemver('2.0.2', '2.0.2')).toBe(0);
+    expect(compareSemver('2.0.1', '2.0.2')).toBe(-1);
+    expect(isNewerGameVersion('2.0.3', '2.0.2')).toBe(true);
+    expect(isNewerGameVersion('2.0.2', '2.0.2')).toBe(false);
+    expect(isNewerGameVersion('1.5.19', '2.0.2')).toBe(false);
 
     // Future game_version in Python source produces a clear compatibility warning
     const futurePy = [

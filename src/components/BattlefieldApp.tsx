@@ -444,6 +444,9 @@ export const BattlefieldApp: React.FC = () => {
   const [vsBannerDismissed, setVsBannerDismissed] = useState(false);
 
   const [rosterFilter, setRosterFilter] = useState('');
+  const [groupNameDrafts, setGroupNameDrafts] = useState<Record<string, string>>({});
+  const [assigningTeamEntryId, setAssigningTeamEntryId] = useState<string | null>(null);
+  const [assignTeamDraft, setAssignTeamDraft] = useState('');
   const [showBulkImportModal, setShowBulkImportModal] = useState(false);
   const [bulkImportText, setBulkImportText] = useState('');
   const [bulkDedupStrategy, setBulkDedupStrategy] =
@@ -1367,6 +1370,80 @@ export const BattlefieldApp: React.FC = () => {
     rebuildFormatAndMatch(nextRoster, config);
   };
 
+  const handleCommitTeamGroupRename = (groupKey: string, entryIds: string[]) => {
+    const draftRaw = groupNameDrafts[groupKey];
+    if (draftRaw === undefined) return;
+    const cleanTeam = sanitizeTeamLabel(draftRaw);
+    const idSet = new Set(entryIds);
+    const nextRaw = roster.map((e) => {
+      if (!idSet.has(e.entryId)) return e;
+      const updated = { ...e };
+      if (cleanTeam) updated.teamName = cleanTeam;
+      else delete updated.teamName;
+      return updated;
+    });
+    const nextRoster = sortRosterEntries(disambiguateRosterPlayerNames(nextRaw));
+    setGroupNameDrafts((prev) => {
+      const next = { ...prev };
+      delete next[groupKey];
+      return next;
+    });
+    setRoster(nextRoster);
+    if (!isPlaying && !activeReplayPack) {
+      rebuildFormatAndMatch(nextRoster, config);
+    }
+  };
+
+  const handleDissolveTeamGroup = (groupKey: string, entryIds: string[]) => {
+    const idSet = new Set(entryIds);
+    const nextRoster = sortRosterEntries(
+      roster.map((e) => {
+        if (!idSet.has(e.entryId)) return e;
+        const updated = { ...e };
+        delete updated.teamName;
+        return updated;
+      })
+    );
+    setGroupNameDrafts((prev) => {
+      const next = { ...prev };
+      delete next[groupKey];
+      return next;
+    });
+    setRoster(nextRoster);
+    if (!isPlaying && !activeReplayPack) {
+      rebuildFormatAndMatch(nextRoster, config);
+    }
+  };
+
+  const handleDetachFromTeam = (entryId: string) => {
+    const nextRoster = sortRosterEntries(
+      roster.map((e) => {
+        if (e.entryId !== entryId) return e;
+        const updated = { ...e };
+        delete updated.teamName;
+        return updated;
+      })
+    );
+    setRoster(nextRoster);
+    if (!isPlaying && !activeReplayPack) {
+      rebuildFormatAndMatch(nextRoster, config);
+    }
+  };
+
+  const handleCommitAssignTeam = (entryId: string) => {
+    const cleanTeam = sanitizeTeamLabel(assignTeamDraft);
+    setAssigningTeamEntryId(null);
+    setAssignTeamDraft('');
+    if (!cleanTeam) return;
+    const nextRoster = sortRosterEntries(
+      roster.map((e) => (e.entryId === entryId ? { ...e, teamName: cleanTeam } : e))
+    );
+    setRoster(nextRoster);
+    if (!isPlaying && !activeReplayPack) {
+      rebuildFormatAndMatch(nextRoster, config);
+    }
+  };
+
   const handleFairRandomDraw = () => {
     if (roster.length === 0) return;
     const res =
@@ -1434,6 +1511,15 @@ export const BattlefieldApp: React.FC = () => {
     () => buildCompetitionUnits(roster, config),
     [roster, config]
   );
+
+  const existingTeamNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const e of roster) {
+      const clean = sanitizeTeamLabel(e.teamName);
+      if (clean) names.add(clean);
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b, 'ja'));
+  }, [roster]);
 
   const filteredRoster = useMemo(() => {
     const q = rosterFilter.trim().toLowerCase();
@@ -1983,52 +2069,69 @@ export const BattlefieldApp: React.FC = () => {
             <section className="bf-card">
               <div className="bf-card-header">
                 <h2>⚙ ルール・レギュレーション設定</h2>
-                <div className="bf-card-header-actions">
-                  <button
-                    type="button"
-                    className="mini-btn"
-                    onClick={() => {
-                      const card = formatRuleCardText({
-                        kind: 'rule',
-                        version: 2,
-                        gameVersion: CURRENT_GAME_VERSION,
-                        title: `${currentRuleSpec?.shortLabel ?? config.ruleId} 大会ルール`,
-                        rule: normalizeShareRuleConfig(config),
-                      });
-                      void handleCopyText(card, '大会ルール配布コード (VSR2)');
-                    }}
-                    title="現在のルール・マップ設定を生徒用配布コード (VSR2-) としてコピーします"
-                  >
-                    <Copy size={12} /> ルール配布
-                  </button>
-                  <button
-                    type="button"
-                    className="mini-btn"
-                    onClick={() => {
-                      setRuleCodeError(null);
-                      setShowRuleImportModal(true);
-                    }}
-                    title="VSR2- ルールコードを読み込んで適用します"
-                  >
-                    <Download size={12} /> ルール読込
-                  </button>
-                  <button
-                    type="button"
-                    className="mini-btn"
-                    onClick={() => rebuildFormatAndMatch(roster, config)}
-                    title="現在の設定で試合・大会を再構成"
-                  >
-                    <RotateCcw size={12} /> 再構築
-                  </button>
-                  <button
-                    type="button"
-                    className="mini-btn danger"
-                    onClick={handleResetSavedSession}
-                    title="保存済みの設定・エントリー・大会進行を初期状態にリセット"
-                  >
-                    <Trash2 size={12} /> 初期化
-                  </button>
-                </div>
+              </div>
+
+              <div
+                className={`bf-status-line ${copyToast ? 'is-active' : ''}`}
+                role="status"
+                aria-live="polite"
+                title={copyToast ?? undefined}
+              >
+                {copyToast ? (
+                  <>
+                    <Check size={12} className="bf-status-icon" />
+                    <span className="bf-status-text">{copyToast}</span>
+                  </>
+                ) : (
+                  <span className="bf-status-placeholder">操作メッセージがここに表示されます</span>
+                )}
+              </div>
+
+              <div className="bf-rule-action-bar">
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={() => {
+                    const card = formatRuleCardText({
+                      kind: 'rule',
+                      version: 2,
+                      gameVersion: CURRENT_GAME_VERSION,
+                      title: `${currentRuleSpec?.shortLabel ?? config.ruleId} 大会ルール`,
+                      rule: normalizeShareRuleConfig(config),
+                    });
+                    void handleCopyText(card, '大会ルール配布コード (VSR2)');
+                  }}
+                  title="現在のルール・マップ設定を生徒用配布コード (VSR2-) としてコピーします"
+                >
+                  <Copy size={12} /> ルール配布
+                </button>
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={() => {
+                    setRuleCodeError(null);
+                    setShowRuleImportModal(true);
+                  }}
+                  title="VSR2- ルールコードを読み込んで適用します"
+                >
+                  <Download size={12} /> ルール読込
+                </button>
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={() => rebuildFormatAndMatch(roster, config)}
+                  title="現在の設定で試合・大会を再構成"
+                >
+                  <RotateCcw size={12} /> 再構築
+                </button>
+                <button
+                  type="button"
+                  className="mini-btn danger"
+                  onClick={handleResetSavedSession}
+                  title="保存済みの設定・エントリー・大会進行を初期状態にリセット"
+                >
+                  <Trash2 size={12} /> 初期化
+                </button>
               </div>
 
               <div className="bf-form-grid">
@@ -2522,140 +2625,340 @@ export const BattlefieldApp: React.FC = () => {
                 ) : filteredRoster.length === 0 ? (
                   <div className="bf-empty-msg">絞り込み条件に一致する機体がありません。</div>
                 ) : (
-                  filteredRoster.map((entry) => {
-                    const regCheck = validateEntryForRegulation(
-                      entry,
-                      config.cpuRegulation
-                    );
-                    const displayLabel = formatTankListLabel(
-                      entry.machineName,
-                      entry.playerName || 'Player',
-                      entry.blueprint.program.gridSize
-                    );
-                    return (
-                      <div
-                        key={entry.entryId}
-                        className={`bf-roster-item ${!entry.enabled ? 'is-disabled' : ''} ${
-                          !regCheck.valid ? 'is-invalid' : ''
-                        }`}
-                      >
-                        <div className="bf-roster-item-top">
-                          <label className="bf-entry-enable">
-                            <input
-                              type="checkbox"
-                              checked={entry.enabled}
-                              onChange={(e) =>
-                                handleUpdateEntry(entry.entryId, { enabled: e.target.checked })
-                              }
-                            />
-                            <strong className="bf-roster-title" title={displayLabel}>
-                              {displayLabel}
-                            </strong>
-                          </label>
+                  (() => {
+                    const renderRosterCard = (
+                      entry: BattlefieldRosterEntry,
+                      options?: { showAssignTeamBtn?: boolean; showDetachTeamBtn?: boolean }
+                    ) => {
+                      const regCheck = validateEntryForRegulation(
+                        entry,
+                        config.cpuRegulation
+                      );
+                      const displayLabel = formatTankListLabel(
+                        entry.machineName,
+                        entry.playerName || 'Player',
+                        entry.blueprint.program.gridSize
+                      );
+                      const isAssigning =
+                        options?.showAssignTeamBtn && assigningTeamEntryId === entry.entryId;
+                      return (
+                        <div
+                          key={entry.entryId}
+                          className={`bf-roster-item ${!entry.enabled ? 'is-disabled' : ''} ${
+                            !regCheck.valid ? 'is-invalid' : ''
+                          }`}
+                        >
+                          <div className="bf-roster-item-top">
+                            <label className="bf-entry-enable">
+                              <input
+                                type="checkbox"
+                                checked={entry.enabled}
+                                onChange={(e) =>
+                                  handleUpdateEntry(entry.entryId, { enabled: e.target.checked })
+                                }
+                              />
+                              <strong className="bf-roster-title" title={displayLabel}>
+                                {displayLabel}
+                              </strong>
+                            </label>
 
-                          {entry.blueprint.battleOnly && (
+                            {entry.blueprint.battleOnly && (
+                              <span
+                                className="bf-origin-badge locked"
+                                title="対戦専用機体 (VST2B-): コード非公開・対戦のみ許可"
+                              >
+                                <Lock size={10} /> 専用
+                              </span>
+                            )}
+
                             <span
-                              className="bf-origin-badge locked"
-                              title="対戦専用機体 (VST2B-): コード非公開・対戦のみ許可"
+                              className={`bf-origin-badge ${entry.isPreset ? 'preset' : 'user'}`}
                             >
-                              <Lock size={10} /> 専用
+                              {entry.isPreset ? '規定' : 'ユーザー'}
                             </span>
-                          )}
 
-                          <span
-                            className={`bf-origin-badge ${entry.isPreset ? 'preset' : 'user'}`}
-                          >
-                            {entry.isPreset ? '規定' : 'ユーザー'}
-                          </span>
-
-                          <span
-                            className={`bf-reg-badge ${regCheck.valid ? 'ok' : 'warn'}`}
-                            title={regCheck.reason ?? 'レギュレーション適合'}
-                          >
-                            {regCheck.valid ? '✓ 適合' : `⚠ ${regCheck.reason}`}
-                          </span>
-
-                          {config.format === 'team_match' && (
-                            <select
-                              className="bf-team-select"
-                              value={entry.teamSlot ?? 0}
-                              onChange={(e) =>
-                                handleUpdateEntry(entry.entryId, {
-                                  teamSlot: Number(e.target.value),
-                                })
-                              }
+                            <span
+                              className={`bf-reg-badge ${regCheck.valid ? 'ok' : 'warn'}`}
+                              title={regCheck.reason ?? 'レギュレーション適合'}
                             >
-                              {TEAM_LABELS.map((lbl, sIdx) => (
-                                <option key={lbl} value={sIdx}>
-                                  {lbl}
-                                </option>
-                              ))}
-                            </select>
+                              {regCheck.valid ? '✓ 適合' : `⚠ ${regCheck.reason}`}
+                            </span>
+
+                            {config.format === 'team_match' && (
+                              <select
+                                className="bf-team-select"
+                                value={entry.teamSlot ?? 0}
+                                onChange={(e) =>
+                                  handleUpdateEntry(entry.entryId, {
+                                    teamSlot: Number(e.target.value),
+                                  })
+                                }
+                              >
+                                {TEAM_LABELS.map((lbl, sIdx) => (
+                                  <option key={lbl} value={sIdx}>
+                                    {lbl}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+
+                            {options?.showAssignTeamBtn && (
+                              <button
+                                type="button"
+                                className="mini-btn bf-team-assign-btn"
+                                onClick={() => {
+                                  if (isAssigning) {
+                                    setAssigningTeamEntryId(null);
+                                    setAssignTeamDraft('');
+                                  } else {
+                                    setAssigningTeamEntryId(entry.entryId);
+                                    setAssignTeamDraft('');
+                                  }
+                                }}
+                                title="この機体にチーム名を付けてペア・チーム化します"
+                              >
+                                + チーム
+                              </button>
+                            )}
+
+                            {options?.showDetachTeamBtn && (
+                              <button
+                                type="button"
+                                className="mini-btn bf-team-assign-btn"
+                                onClick={() => handleDetachFromTeam(entry.entryId)}
+                                title="この機体をチームから外してソロ（自動編成）に戻します"
+                              >
+                                外す
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              className="mini-btn danger"
+                              onClick={() => handleRemoveEntry(entry.entryId)}
+                              title="エントリーから削除"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+
+                          <div className="bf-roster-inputs">
+                            <label>
+                              <span>Player名</span>
+                              <input
+                                type="text"
+                                maxLength={16}
+                                value={entry.playerName}
+                                onChange={(e) =>
+                                  handleUpdateEntry(entry.entryId, { playerName: e.target.value })
+                                }
+                                onBlur={handleCommitRosterSort}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleCommitRosterSort();
+                                }}
+                              />
+                            </label>
+                            <label>
+                              <span>マシーン名</span>
+                              <input
+                                type="text"
+                                maxLength={20}
+                                value={entry.machineName}
+                                onChange={(e) =>
+                                  handleUpdateEntry(entry.entryId, { machineName: e.target.value })
+                                }
+                                onBlur={handleCommitRosterSort}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleCommitRosterSort();
+                                }}
+                              />
+                            </label>
+                          </div>
+
+                          {isAssigning && (
+                            <div className="bf-team-assign-row">
+                              <input
+                                type="text"
+                                maxLength={24}
+                                list={
+                                  existingTeamNames.length > 0
+                                    ? 'bf-team-name-suggestions'
+                                    : undefined
+                                }
+                                placeholder="チーム名 (例: A班)"
+                                value={assignTeamDraft}
+                                autoFocus
+                                onChange={(e) => setAssignTeamDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleCommitAssignTeam(entry.entryId);
+                                  if (e.key === 'Escape') {
+                                    setAssigningTeamEntryId(null);
+                                    setAssignTeamDraft('');
+                                  }
+                                }}
+                              />
+                              <button
+                                type="button"
+                                className="mini-btn active"
+                                onClick={() => handleCommitAssignTeam(entry.entryId)}
+                              >
+                                決定
+                              </button>
+                              <button
+                                type="button"
+                                className="mini-btn"
+                                onClick={() => {
+                                  setAssigningTeamEntryId(null);
+                                  setAssignTeamDraft('');
+                                }}
+                              >
+                                取消
+                              </button>
+                            </div>
                           )}
+                        </div>
+                      );
+                    };
 
-                          <button
-                            type="button"
-                            className="mini-btn danger"
-                            onClick={() => handleRemoveEntry(entry.entryId)}
-                            title="エントリーから削除"
+                    if (config.format === 'team_match') {
+                      const slotMap = new Map<number, BattlefieldRosterEntry[]>();
+                      for (const entry of filteredRoster) {
+                        const slot = Math.max(0, Math.min(3, entry.teamSlot ?? 0));
+                        const arr = slotMap.get(slot) ?? [];
+                        arr.push(entry);
+                        slotMap.set(slot, arr);
+                      }
+                      return Array.from(slotMap.entries())
+                        .sort((a, b) => a[0] - b[0])
+                        .map(([slot, members]) => (
+                          <div
+                            key={`slot_group_${slot}`}
+                            className="bf-roster-team-group"
+                            style={{ borderColor: `${TEAM_COLORS[slot]}66` }}
                           >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
+                            <div className="bf-roster-team-head">
+                              <div className="bf-team-group-title">
+                                <span
+                                  className="bf-color-dot"
+                                  style={{ backgroundColor: TEAM_COLORS[slot] }}
+                                />
+                                <strong>{TEAM_LABELS[slot]}</strong>
+                              </div>
+                              <span className="bf-team-group-count">{members.length}機</span>
+                            </div>
+                            <div className="bf-roster-team-members">
+                              {members.map((entry) => renderRosterCard(entry))}
+                            </div>
+                          </div>
+                        ));
+                    }
 
-                        <div className="bf-roster-inputs bf-roster-inputs-3">
-                          <label>
-                            <span>Player名</span>
-                            <input
-                              type="text"
-                              maxLength={16}
-                              value={entry.playerName}
-                              onChange={(e) =>
-                                handleUpdateEntry(entry.entryId, { playerName: e.target.value })
-                              }
-                              onBlur={handleCommitRosterSort}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') handleCommitRosterSort();
-                              }}
-                            />
-                          </label>
-                          <label>
-                            <span>マシーン名</span>
-                            <input
-                              type="text"
-                              maxLength={20}
-                              value={entry.machineName}
-                              onChange={(e) =>
-                                handleUpdateEntry(entry.entryId, { machineName: e.target.value })
-                              }
-                              onBlur={handleCommitRosterSort}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') handleCommitRosterSort();
-                              }}
-                            />
-                          </label>
-                          <label>
-                            <span>チーム名</span>
-                            <input
-                              type="text"
-                              maxLength={24}
-                              placeholder="(自動)"
-                              value={entry.teamName ?? ''}
-                              onChange={(e) =>
-                                handleUpdateEntry(entry.entryId, { teamName: e.target.value })
-                              }
-                              onBlur={handleCommitRosterSort}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') handleCommitRosterSort();
-                              }}
-                            />
-                          </label>
-                        </div>
-                      </div>
-                    );
-                  })
+                    const isPairComp =
+                      (config.format === 'tournament' || config.format === 'league') &&
+                      (config.teamUnitSize === 2 || config.cpuRegulation === 'pair_6x6_4x4');
+                    const usesFixedTeamNames =
+                      isPairComp && (config.pairMatchingMode ?? 'hybrid') !== 'auto_random';
+
+                    if (usesFixedTeamNames) {
+                      const teamGroups = new Map<string, BattlefieldRosterEntry[]>();
+                      const teamOrder: string[] = [];
+                      const unassigned: BattlefieldRosterEntry[] = [];
+                      for (const entry of filteredRoster) {
+                        const tn = sanitizeTeamLabel(entry.teamName);
+                        if (!tn) {
+                          unassigned.push(entry);
+                          continue;
+                        }
+                        if (!teamGroups.has(tn)) {
+                          teamGroups.set(tn, []);
+                          teamOrder.push(tn);
+                        }
+                        teamGroups.get(tn)!.push(entry);
+                      }
+                      return (
+                        <>
+                          {teamOrder.map((teamName) => {
+                            const members = teamGroups.get(teamName)!;
+                            const entryIds = members.map((m) => m.entryId);
+                            const isWaiting = members.length < 2;
+                            return (
+                              <div
+                                key={`named_team_${teamName}`}
+                                className={`bf-roster-team-group ${
+                                  isWaiting ? 'is-waiting' : 'is-paired'
+                                }`}
+                              >
+                                <div className="bf-roster-team-head">
+                                  <div className="bf-team-group-title">
+                                    <Users size={12} />
+                                    <input
+                                      type="text"
+                                      className="bf-team-group-name-input"
+                                      maxLength={24}
+                                      value={groupNameDrafts[teamName] ?? teamName}
+                                      onChange={(e) =>
+                                        setGroupNameDrafts((prev) => ({
+                                          ...prev,
+                                          [teamName]: e.target.value,
+                                        }))
+                                      }
+                                      onBlur={() =>
+                                        handleCommitTeamGroupRename(teamName, entryIds)
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          handleCommitTeamGroupRename(teamName, entryIds);
+                                        }
+                                      }}
+                                      title="チーム名をまとめて変更"
+                                    />
+                                  </div>
+                                  <div className="bf-card-header-actions">
+                                    <span className="bf-team-group-count">
+                                      {members.length === 2
+                                        ? '2機ペア'
+                                        : isWaiting
+                                          ? '相棒待ち (1機)'
+                                          : `${members.length}機`}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="mini-btn"
+                                      onClick={() => handleDissolveTeamGroup(teamName, entryIds)}
+                                      title="このチームのチーム名を解除してソロ（自動編成）に戻します"
+                                    >
+                                      解除
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className="bf-roster-team-members">
+                                  {members.map((entry) =>
+                                    renderRosterCard(entry, {
+                                      showDetachTeamBtn: members.length >= 2,
+                                    })
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                          {unassigned.map((entry) =>
+                            renderRosterCard(entry, { showAssignTeamBtn: true })
+                          )}
+                        </>
+                      );
+                    }
+
+                    return filteredRoster.map((entry) => renderRosterCard(entry));
+                  })()
                 )}
               </div>
+              {existingTeamNames.length > 0 && (
+                <datalist id="bf-team-name-suggestions">
+                  {existingTeamNames.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
+              )}
             </section>
           </aside>
         )}
@@ -4415,8 +4718,8 @@ export const BattlefieldApp: React.FC = () => {
         </div>
       )}
 
-      {copyToast && (
-        <div className="copy-toast" role="status">
+      {copyToast && (setupCollapsed || showResultModal) && (
+        <div className="bf-floating-toast" role="status">
           <Check size={14} /> {copyToast}
         </div>
       )}

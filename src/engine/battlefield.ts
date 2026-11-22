@@ -1246,7 +1246,7 @@ export const BATTLEFIELD_RULE_REGISTRY: Record<BattlefieldRuleId, BattlefieldRul
   },
   bounty_hunt: {
     id: 'bounty_hunt',
-    name: 'バウンティハンター（リスポーン賞金首戦）',
+    name: 'バウンティハンター（賞金首戦）',
     shortLabel: '賞金首戦',
     description:
       '通常バトロワ機体のまま参加できるリスポーン付きポイント戦。撃破で相手の懸賞金(100〜500pt)を奪いHP20%＋SP1回復＋連勝バフを獲得。撃破されても2.5秒後に無敵＆SP満タンで敵レーダー外の安全地点へ復帰します。',
