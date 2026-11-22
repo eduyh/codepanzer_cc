@@ -1,7 +1,10 @@
 import { CHIP_DEFINITIONS } from '../data/chips';
 import {
   CHASSIS_SPECS,
+  getAllowedRegistersForGridSize,
+  isRegisterId,
   MAIN_GUN_SPECS,
+  minGridSizeForRegister,
   RADAR_SPECS,
   SUB_WEAPON_SPECS,
   tryParseFirePowerInput,
@@ -24,7 +27,7 @@ import {
 export const ALLOWED_CHASSIS_IDS: ChassisId[] = ['light', 'standard', 'heavy', 'destroyer'];
 export const ALLOWED_RADAR_IDS: RadarId[] = ['wide', 'balanced', 'long'];
 export const ALLOWED_MAIN_GUN_IDS: MainGunId[] = ['rapid', 'standard', 'cannon'];
-export const CURRENT_GAME_VERSION = '1.8.2';
+export const CURRENT_GAME_VERSION = '1.9.5';
 export const CURRENT_BLUEPRINT_VERSION = 1;
 export const CURRENT_ENV_DUMP_VERSION = 1;
 export const MAX_GAME_VERSION_LENGTH = 24;
@@ -96,6 +99,7 @@ export const ALLOWED_SUB_WEAPON_IDS: SubWeaponId[] = [
   'smoke',
   'boost',
   'decoy',
+  'datalink',
 ];
 
 export const MAX_BATTLE_TANKS = 8;
@@ -556,6 +560,75 @@ function parseConditionLine(expr: string): {
     const m = e.match(/^mode\s*==\s*(\d+)$/);
     return { type: 'cond_mode', params: { mode: Number(m?.[1] ?? 1) } };
   }
+  if (/^has_los\((.*)\)$/.test(e)) {
+    const m = e.match(/^has_los\((.*)\)$/);
+    const { kw, pos } = parseKwOrPosArgs(m?.[1] ?? '');
+    return {
+      type: 'cond_line_of_sight',
+      params: { checkAlly: parseBoolFlag(kw.check_ally ?? kw.checkAlly ?? kw.ally ?? pos[0]) },
+    };
+  }
+  const speedMatch = e.match(
+    /^(?:speed_pct|speed_percent|speed\(\))\s*(<=|>=|<|>)\s*(\d+(?:\.\d+)?)$/
+  );
+  if (speedMatch) {
+    return {
+      type: 'cond_speed',
+      params: {
+        op: speedMatch[1].startsWith('>') ? 'gte' : 'lte',
+        percent: Number(speedMatch[2]),
+      },
+    };
+  }
+  const enemyHpMatch = e.match(
+    /^(?:enemy_hp_pct|enemy_hp_percent)\s*(<=|>=|<|>)\s*(\d+(?:\.\d+)?)$/
+  );
+  if (enemyHpMatch) {
+    return {
+      type: 'cond_enemy_hp',
+      params: {
+        op: enemyHpMatch[1].startsWith('>') ? 'gte' : 'lte',
+        percent: Number(enemyHpMatch[2]),
+      },
+    };
+  }
+  if (/^enemy_facing\((.*)\)$/.test(e)) {
+    const m = e.match(/^enemy_facing\((.*)\)$/);
+    const { kw, pos } = parseKwOrPosArgs(m?.[1] ?? '');
+    return {
+      type: 'cond_enemy_facing',
+      params: { zone: String(kw.zone ?? pos[0] ?? 'rear') },
+    };
+  }
+  const enemySpeedMatch = e.match(/^enemy_speed\s*(<=|>=|<|>)\s*(\d+(?:\.\d+)?)$/);
+  if (enemySpeedMatch) {
+    return {
+      type: 'cond_enemy_speed',
+      params: {
+        op: enemySpeedMatch[1].startsWith('>') ? 'gte' : 'lte',
+        speed: Number(enemySpeedMatch[2]),
+      },
+    };
+  }
+  const timeMatch = e.match(/^time_left\s*(<=|>=|<|>)\s*(\d+(?:\.\d+)?)$/);
+  if (timeMatch) {
+    return {
+      type: 'cond_time_left',
+      params: {
+        op: timeMatch[1].startsWith('>') ? 'gte' : 'lte',
+        seconds: Number(timeMatch[2]),
+      },
+    };
+  }
+  const spAmmoMatch = e.match(/^(?:sp_ammo|sub_ammo)\s*(>=|<=|==|<|>)\s*(\d+)$/);
+  if (spAmmoMatch) {
+    const opStr = spAmmoMatch[1];
+    const op = opStr.startsWith('>') ? 'gte' : opStr.startsWith('<') ? 'lte' : 'eq';
+    return {
+      type: 'cond_sp_ammo',
+      params: { op, ammo: Number(spAmmoMatch[2]) },
+    };
+  }
   if (/^on_tile\((.*)\)$/.test(e)) {
     const m = e.match(/^on_tile\((.*)\)$/);
     const { kw, pos } = parseKwOrPosArgs(m?.[1] ?? '');
@@ -597,7 +670,26 @@ function parseConditionLine(expr: string): {
       },
     };
   }
-  const modMatch = e.match(/^(enemy_dist|[abAB])\s*%\s*(\d+)\s*==\s*0$/);
+  const varCmpMatch = e.match(/^([a-eA-E])\s*(<=|>=|==|!=|<|>)\s*([a-eA-E])$/);
+  if (varCmpMatch) {
+    const opMap: Record<string, string> = {
+      '<': 'lt',
+      '<=': 'lte',
+      '>': 'gt',
+      '>=': 'gte',
+      '==': 'eq',
+      '!=': 'neq',
+    };
+    return {
+      type: 'cond_var_cmp',
+      params: {
+        left: varCmpMatch[1].toUpperCase(),
+        op: opMap[varCmpMatch[2]] ?? 'lt',
+        right: varCmpMatch[3].toUpperCase(),
+      },
+    };
+  }
+  const modMatch = e.match(/^(enemy_dist|[a-eA-E])\s*%\s*(\d+)\s*==\s*0$/);
   if (modMatch) {
     const reg = modMatch[1].toUpperCase() === 'ENEMY_DIST' ? 'ENEMY_DIST' : modMatch[1].toUpperCase();
     return {
@@ -605,7 +697,7 @@ function parseConditionLine(expr: string): {
       params: { reg, op: 'mod0', value: Number(modMatch[2]) },
     };
   }
-  const cmpMatch = e.match(/^(enemy_dist|[abAB])\s*(>=|<=|==)\s*(-?\d+)$/);
+  const cmpMatch = e.match(/^(enemy_dist|[a-eA-E])\s*(>=|<=|==)\s*(-?\d+)$/);
   if (cmpMatch) {
     const reg = cmpMatch[1].toUpperCase() === 'ENEMY_DIST' ? 'ENEMY_DIST' : cmpMatch[1].toUpperCase();
     const op = cmpMatch[2] === '>=' ? 'gte' : cmpMatch[2] === '<=' ? 'lte' : 'eq';
@@ -649,7 +741,7 @@ function parseActionLine(stmt: string): {
   if (modeMatch) {
     return { type: 'mode_set', params: { mode: Number(modeMatch[1]) } };
   }
-  const randMatch = s.match(/^([abAB])\s*=\s*random\.randint\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)$/);
+  const randMatch = s.match(/^([a-eA-E])\s*=\s*random\.randint\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)$/);
   if (randMatch) {
     return {
       type: 'random_op',
@@ -660,12 +752,30 @@ function parseActionLine(stmt: string): {
       },
     };
   }
-  const varMatch = s.match(/^([abAB])\s*(\+=|-=|=)\s*(-?\d+)$/);
+  const varMatch = s.match(/^([a-eA-E])\s*(\+=|-=|=)\s*(-?\d+)$/);
   if (varMatch) {
     const op = varMatch[2] === '+=' ? 'inc' : varMatch[2] === '-=' ? 'dec' : 'set';
     return {
       type: 'counter_op',
       params: { reg: varMatch[1].toUpperCase(), op, value: Number(varMatch[3]) },
+    };
+  }
+  const assignMatch = s.match(
+    /^([a-eA-E])\s*=\s*([a-eA-E]|enemy_dist|hp_percent|enemy_hp_pct|enemy_hp_percent|speed_pct|speed_percent|enemy_speed|time_left|sp_ammo|sub_ammo|mode|team_enemy_dist|team_enemy_bearing|team_hit_dist|team_hit_bearing)$/
+  );
+  if (assignMatch) {
+    const rawSrc = assignMatch[2];
+    const srcNormMap: Record<string, string> = {
+      enemy_hp_percent: 'enemy_hp_pct',
+      speed_percent: 'speed_pct',
+      sub_ammo: 'sp_ammo',
+    };
+    const src = /^[a-eA-E]$/.test(rawSrc)
+      ? rawSrc.toUpperCase()
+      : (srcNormMap[rawSrc] ?? rawSrc);
+    return {
+      type: 'var_assign',
+      params: { reg: assignMatch[1].toUpperCase(), src },
     };
   }
 
@@ -700,7 +810,15 @@ function parseActionLine(stmt: string): {
     case 'turn_body':
     case 'turnBody': {
       const modeVal = String(kw.mode ?? 'auto');
-      const defaultAng = modeVal === 'turret_rel' || modeVal === 'enemy_rel' ? 0 : 4;
+      const defaultAng =
+        modeVal === 'turret_rel' ||
+        modeVal === 'enemy_rel' ||
+        modeVal === 'center' ||
+        modeVal === 'last_hit' ||
+        modeVal === 'team_enemy' ||
+        modeVal === 'team_hit'
+          ? 0
+          : 4;
       return {
         type: 'act_turn_body',
         params: {
@@ -769,11 +887,20 @@ function parseActionLine(stmt: string): {
         pos[0] === 'sweep' ||
         pos[0] === 'delta' ||
         pos[0] === 'heading' ||
-        pos[0] === 'auto'
+        pos[0] === 'auto' ||
+        pos[0] === 'last_hit' ||
+        pos[0] === 'team_enemy' ||
+        pos[0] === 'team_hit'
           ? String(pos[0])
           : undefined;
       const modeArg = String(kw.mode ?? posMode ?? 'auto');
-      const defaultAng = modeArg === 'sweep' ? 60 : 14;
+      const defaultAng =
+        modeArg === 'sweep' ||
+        modeArg === 'team_enemy' ||
+        modeArg === 'team_hit' ||
+        modeArg === 'last_hit'
+          ? 60
+          : 14;
       const numericPos =
         typeof pos[0] === 'number'
           ? pos[0]
@@ -1214,8 +1341,42 @@ export function parsePythonSourceToProgram(
     };
   }
 
+  const allowedRegs = getAllowedRegistersForGridSize(targetSize);
+  const disallowedRegs = new Set<string>();
+  let minRegSize: GridSize = 4;
+  const noteReg = (raw: unknown) => {
+    const u = String(raw ?? '').trim().toUpperCase();
+    if (!isRegisterId(u)) return;
+    if (!(allowedRegs as readonly string[]).includes(u)) {
+      disallowedRegs.add(u.toLowerCase());
+      const req = minGridSizeForRegister(u);
+      if (req > minRegSize) minRegSize = req;
+    }
+  };
+  for (const n of allNodes) {
+    if (
+      n.type === 'counter_op' ||
+      n.type === 'random_op' ||
+      n.type === 'cond_counter' ||
+      n.type === 'var_assign'
+    ) {
+      noteReg(n.params.reg);
+    }
+    if (n.type === 'var_assign' && isRegisterId(String(n.params.src ?? '').toUpperCase())) {
+      noteReg(n.params.src);
+    }
+    if (n.type === 'cond_var_cmp') {
+      noteReg(n.params.left);
+      noteReg(n.params.right);
+    }
+  }
+
   const blockCount = allNodes.length;
-  const suggestedSize = suggestRequiredGridSize(blockCount);
+  const blockSuggestedSize = suggestRequiredGridSize(blockCount);
+  const suggestedSize: GridSize | null =
+    blockSuggestedSize && minRegSize > blockSuggestedSize
+      ? minRegSize
+      : (blockSuggestedSize ?? (minRegSize > targetSize ? minRegSize : null));
 
   if (blockCount > maxBlocks) {
     return {
@@ -1228,6 +1389,17 @@ export function parsePythonSourceToProgram(
           ? `${suggestedSize}×${suggestedSize} に変更するか処理を簡略化してください。`
           : '最大 12×12 (144 ブロック) 以内に収めてください。'
       }`,
+    };
+  }
+
+  if (disallowedRegs.size > 0) {
+    const varList = Array.from(disallowedRegs).sort().join(', ');
+    return {
+      ok: false,
+      blockCount,
+      maxBlocks,
+      suggestedSize,
+      error: `変数 ${varList} は現在の ${targetSize}×${targetSize} CPU（使用可能: ${allowedRegs.map((r) => r.toLowerCase()).join(', ')}）では使用できません。${minRegSize}×${minRegSize} 以上の CPU に変更してください。`,
     };
   }
 
@@ -1668,7 +1840,13 @@ export function parsePythonSourceWithAutoSize(
       if (candidate > maxAllowedSize) break;
       const retry = parsePythonSourceToProgram(source, candidate, coordinateMode);
       if (retry.ok) {
-        const sizeNote = `ブロック数 (${retry.blockCount}) に合わせて CPU を ${preferredSize}×${preferredSize} → ${candidate}×${candidate} に自動拡張しました。`;
+        const resizedByRegs =
+          first.blockCount !== undefined &&
+          first.maxBlocks !== undefined &&
+          first.blockCount <= first.maxBlocks;
+        const sizeNote = resizedByRegs
+          ? `使用変数に合わせて CPU を ${preferredSize}×${preferredSize} → ${candidate}×${candidate} に自動拡張しました。`
+          : `ブロック数 (${retry.blockCount}) に合わせて CPU を ${preferredSize}×${preferredSize} → ${candidate}×${candidate} に自動拡張しました。`;
         return {
           ...retry,
           warnings: retry.warnings ? [sizeNote, ...retry.warnings] : [sizeNote],

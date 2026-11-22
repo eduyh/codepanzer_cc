@@ -9,6 +9,7 @@ import {
   MainGunSpec,
   RadarId,
   RadarSpec,
+  RegisterId,
   SubWeaponId,
   SubWeaponSpec,
   TankAssembly,
@@ -244,38 +245,44 @@ export const RADAR_SPECS: Record<RadarId, RadarSpec> = {
   },
 };
 
+export const ALL_REGISTER_IDS: readonly RegisterId[] = ['A', 'B', 'C', 'D', 'E'] as const;
+
 export const CPU_SPECS: Record<CpuId, CpuSpec> = {
   mini_4x4: {
     id: 'mini_4x4',
     name: '超小型CPU (4×4 / 16step)',
-    description: '4×4マス(最大16ブロック)で軽量・超シンプルに組める入門CPU。',
+    description: '4×4マス(最大16ブロック)・変数 a〜b (2個) で軽量・超シンプルに組める入門CPU。',
     weight: 4,
     gridSize: 4,
     maxStepsPerTick: 16,
+    registers: ['A', 'B'],
   },
   compact_6x6: {
     id: 'compact_6x6',
     name: '小型CPU (6×6 / 24step)',
-    description: '6×6マス(最大36ブロック)で軽量に組める基本CPU。',
+    description: '6×6マス(最大36ブロック)・変数 a〜c (3個) で軽量に組める基本CPU。',
     weight: 8,
     gridSize: 6,
     maxStepsPerTick: 24,
+    registers: ['A', 'B', 'C'],
   },
   standard_8x8: {
     id: 'standard_8x8',
     name: '標準CPU (8×8 / 48step)',
-    description: '8×8マス(最大64ブロック)で複雑な分岐や状態管理を組める汎用CPU。',
+    description: '8×8マス(最大64ブロック)・変数 a〜d (4個) で複雑な分岐や状態管理を組める汎用CPU。',
     weight: 16,
     gridSize: 8,
     maxStepsPerTick: 48,
+    registers: ['A', 'B', 'C', 'D'],
   },
   large_12x12: {
     id: 'large_12x12',
     name: '大型CPU (12×12 / 96step)',
-    description: '12×12マス(最大144ブロック)で大規模アルゴリズムを構築できる上位CPU。',
+    description: '12×12マス(最大144ブロック)・変数 a〜e (5個) で大規模アルゴリズムを構築できる上位CPU。',
     weight: 22,
     gridSize: 12,
     maxStepsPerTick: 96,
+    registers: ['A', 'B', 'C', 'D', 'E'],
   },
 };
 
@@ -290,6 +297,22 @@ export function cpuIdForGridSize(size: GridSize): CpuId {
     case 12:
       return 'large_12x12';
   }
+}
+
+export function getAllowedRegistersForGridSize(gridSize: GridSize): readonly RegisterId[] {
+  return CPU_SPECS[cpuIdForGridSize(gridSize)].registers;
+}
+
+export function minGridSizeForRegister(reg: string): GridSize {
+  const upper = reg.trim().toUpperCase();
+  if (upper === 'E') return 12;
+  if (upper === 'D') return 8;
+  if (upper === 'C') return 6;
+  return 4;
+}
+
+export function isRegisterId(val: unknown): val is RegisterId {
+  return typeof val === 'string' && (ALL_REGISTER_IDS as readonly string[]).includes(val);
 }
 
 export const SUB_WEAPON_SPECS: Record<SubWeaponId, SubWeaponSpec> = {
@@ -348,6 +371,15 @@ export const SUB_WEAPON_SPECS: Record<SubWeaponId, SubWeaponSpec> = {
     weight: 11,
     maxAmmo: 3,
     cooldownTicks: 160,
+  },
+  datalink: {
+    id: 'datalink',
+    name: 'データリンク受信機',
+    description:
+      'チーム戦＋データリンク有効戦場で、味方が捕捉中の敵座標や被弾味方の座標を自動受信する常時稼働装置（12t / パッシブ）。OFF戦場・ソロ戦では錘になります。',
+    weight: 12,
+    maxAmmo: 0,
+    cooldownTicks: 0,
   },
 };
 

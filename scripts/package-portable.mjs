@@ -132,12 +132,14 @@ async function exportTankPresetFiles() {
     ]);
     const mod = await import(pathToFileURL(tmpBundle).href);
     const list = [mod.DEFAULT_PLAYER_BLUEPRINT, ...(mod.PRESET_ENEMIES ?? [])].filter(Boolean);
+    const fileNumbers = mod.PRESET_FILE_NUMBERS ?? {};
 
     for (const dir of [distTanksDir, workspaceTanksDir]) {
       fs.rmSync(dir, { recursive: true, force: true });
       fs.mkdirSync(dir, { recursive: true });
       list.forEach((bp, idx) => {
-        const prefix = String(idx).padStart(2, '0');
+        const num = fileNumbers[bp.id] ?? idx;
+        const prefix = String(num).padStart(2, '0');
         const safeName =
           String(bp.name || bp.id || 'tank')
             .replace(/[^\w\u3040-\u30ff\u4e00-\u9faf\uff10-\uff19-]+/g, '_')

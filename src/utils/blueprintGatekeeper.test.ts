@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { transpileProgramToLines } from '../components/GridEditor';
 import { LEARNING_MISSIONS } from '../data/learningMissions';
+import { calculateAssemblyWeight } from '../data/parts';
 import {
   buildProgram,
   DEFAULT_PLAYER_BLUEPRINT,
+  ENEMY_DL_ALPHA_SUPPORT,
+  ENEMY_DL_ALPHA_VANGUARD,
+  ENEMY_DL_BETA_SUPPORT,
+  ENEMY_DL_BETA_VANGUARD,
   ENEMY_DUMMY,
   ENEMY_FIXED_TURRET,
   PRESET_ENEMIES,
+  PRESET_FILE_NUMBERS,
   TUTORIAL_STAGES,
 } from '../data/presets';
 import { runTankChipProgram } from '../engine/chipRunner';
@@ -571,7 +577,7 @@ describe('blueprintGatekeeper', () => {
   });
 
   it('validates all PRESET_ENEMIES cleanly and verifies enemy mechanics including 12x12 masters and champion', () => {
-    expect(PRESET_ENEMIES).toHaveLength(30);
+    expect(PRESET_ENEMIES).toHaveLength(34);
 
     for (const enemyBp of PRESET_ENEMIES) {
       const check = validateAndRepairBlueprint(enemyBp);
@@ -628,6 +634,10 @@ describe('blueprintGatekeeper', () => {
     verifySpecialBattle('enemy_heavy_master', 'shield');
     verifySpecialBattle('enemy_destroyer_master', 'shield');
     verifySpecialBattle('enemy_champion', 'shield');
+    verifySpecialBattle('enemy_dl_alpha_vanguard', 'none');
+    verifySpecialBattle('enemy_dl_alpha_support', 'none');
+    verifySpecialBattle('enemy_dl_beta_vanguard', 'none');
+    verifySpecialBattle('enemy_dl_beta_support', 'none');
 
     // Verify Sentinel detects rear hit and turns around to destroy attacker
     let sb = createBattleState({
@@ -731,5 +741,286 @@ describe('blueprintGatekeeper', () => {
       expect(reTranspiled).toContain('fire_main(power="heavy", wait=True)');
       expect(reTranspiled).toContain('proximity_near(mode="front", target="walls", dist=110)');
     }
+  });
+
+  it('validates and repairs parameters for new condition chips (LoS, speed, enemy_hp, enemy_facing, time_left, sp_ammo)', () => {
+    const validBp: TankBlueprint = {
+      ...JSON.parse(JSON.stringify(DEFAULT_PLAYER_BLUEPRINT)),
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'standard_8x8' },
+      program: buildProgram(8, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'cond_line_of_sight', params: { checkAlly: 1 }, yes: { x: 2, y: 0 }, no: null },
+        { x: 2, y: 0, type: 'cond_speed', params: { op: 'gte', percent: 60 }, yes: { x: 3, y: 0 }, no: null },
+        { x: 3, y: 0, type: 'cond_enemy_hp', params: { op: 'lte', percent: 35 }, yes: { x: 4, y: 0 }, no: null },
+        { x: 4, y: 0, type: 'cond_enemy_facing', params: { zone: 'side' }, yes: { x: 5, y: 0 }, no: null },
+        { x: 5, y: 0, type: 'cond_time_left', params: { op: 'lte', seconds: 25 }, yes: { x: 6, y: 0 }, no: null },
+        { x: 6, y: 0, type: 'cond_sp_ammo', params: { op: 'eq', ammo: 2 }, yes: null, no: null },
+      ]),
+    };
+    const okRes = validateAndRepairBlueprint(validBp);
+    expect(okRes.isValid).toBe(true);
+    expect(okRes.fixes).toEqual([]);
+
+    const badBp: TankBlueprint = {
+      ...JSON.parse(JSON.stringify(DEFAULT_PLAYER_BLUEPRINT)),
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'standard_8x8' },
+      program: buildProgram(8, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'cond_line_of_sight', params: { checkAlly: 'maybe' }, yes: null, no: null },
+        { x: 2, y: 0, type: 'cond_speed', params: { op: 'invalid', percent: 150 }, yes: null, no: null },
+        { x: 3, y: 0, type: 'cond_enemy_hp', params: { op: 'lte', percent: 0 }, yes: null, no: null },
+        { x: 4, y: 0, type: 'cond_enemy_facing', params: { zone: 'diagonal' }, yes: null, no: null },
+        { x: 5, y: 0, type: 'cond_time_left', params: { op: 'gte', seconds: -5 }, yes: null, no: null },
+        { x: 6, y: 0, type: 'cond_sp_ammo', params: { op: 'bad', ammo: 99 }, yes: null, no: null },
+      ]),
+    };
+    const repaired = validateAndRepairBlueprint(badBp);
+    expect(repaired.isValid).toBe(false);
+    expect(repaired.blueprint.program.cells[0][1]?.params.checkAlly).toBe(0);
+    expect(repaired.blueprint.program.cells[0][2]?.params).toEqual({ op: 'lte', percent: 100 });
+    expect(repaired.blueprint.program.cells[0][3]?.params).toEqual({ op: 'lte', percent: 5 });
+    expect(repaired.blueprint.program.cells[0][4]?.params).toEqual({ zone: 'rear' });
+    expect(repaired.blueprint.program.cells[0][5]?.params).toEqual({ op: 'gte', seconds: 0 });
+    expect(repaired.blueprint.program.cells[0][6]?.params).toEqual({ op: 'gte', ammo: 10 });
+  });
+
+  it('validates and repairs cond_enemy_speed and act_turn_body(mode="center")', () => {
+    const validBp: TankBlueprint = {
+      ...JSON.parse(JSON.stringify(DEFAULT_PLAYER_BLUEPRINT)),
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'mini_4x4' },
+      program: buildProgram(4, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'act_turn_body', params: { mode: 'center', angle: 90, wait: 1 }, next: { x: 2, y: 0 } },
+        { x: 2, y: 0, type: 'cond_enemy_speed', params: { op: 'gte', speed: 2.5 }, yes: null, no: null },
+      ]),
+    };
+    const okRes = validateAndRepairBlueprint(validBp);
+    expect(okRes.isValid).toBe(true);
+    expect(okRes.fixes).toEqual([]);
+
+    const badBp: TankBlueprint = {
+      ...JSON.parse(JSON.stringify(DEFAULT_PLAYER_BLUEPRINT)),
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'mini_4x4' },
+      program: buildProgram(4, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'cond_enemy_speed', params: { op: 'weird', speed: 25 }, yes: null, no: null },
+      ]),
+    };
+    const repaired = validateAndRepairBlueprint(badBp);
+    expect(repaired.isValid).toBe(false);
+    expect(repaired.blueprint.program.cells[0][1]?.params).toEqual({ op: 'lte', speed: 10 });
+  });
+
+  it('enforces CPU-size register bounds (4x4: A-B, 6x6: A-C, 8x8: A-D, 12x12: A-E) and validates var_assign / cond_var_cmp', () => {
+    // 12x12 permits registers A..E
+    const valid12: TankBlueprint = {
+      ...JSON.parse(JSON.stringify(DEFAULT_PLAYER_BLUEPRINT)),
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'large_12x12' },
+      program: buildProgram(12, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'counter_op', params: { reg: 'E', op: 'inc', value: 1 }, next: { x: 2, y: 0 } },
+        { x: 2, y: 0, type: 'var_assign', params: { reg: 'D', src: 'E' }, next: { x: 3, y: 0 } },
+        { x: 3, y: 0, type: 'cond_var_cmp', params: { left: 'D', op: 'lt', right: 'E' }, yes: null, no: null },
+      ]),
+    };
+    const res12 = validateAndRepairBlueprint(valid12);
+    expect(res12.isValid).toBe(true);
+    expect(res12.fixes).toEqual([]);
+
+    // 4x4 rejects C/D/E across counter_op, random_op, cond_counter, var_assign (reg & src), cond_var_cmp (left & right)
+    const cheat4: TankBlueprint = {
+      ...JSON.parse(JSON.stringify(DEFAULT_PLAYER_BLUEPRINT)),
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'mini_4x4' },
+      program: buildProgram(4, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'counter_op', params: { reg: 'C', op: 'inc', value: 1 }, next: { x: 2, y: 0 } },
+        { x: 2, y: 0, type: 'random_op', params: { reg: 'D', min: 0, max: 5 }, next: { x: 3, y: 0 } },
+        { x: 3, y: 0, type: 'cond_counter', params: { reg: 'E', op: 'gte', value: 1 }, yes: null, no: null },
+        { x: 0, y: 1, type: 'var_assign', params: { reg: 'C', src: 'E' }, next: null },
+        { x: 1, y: 1, type: 'cond_var_cmp', params: { left: 'D', op: 'gt', right: 'E' }, yes: null, no: null },
+      ]),
+    };
+    const rep4 = validateAndRepairBlueprint(cheat4);
+    expect(rep4.isValid).toBe(false);
+    expect(rep4.blueprint.program.cells[0][1]?.params.reg).toBe('A');
+    expect(rep4.blueprint.program.cells[0][2]?.params.reg).toBe('A');
+    expect(rep4.blueprint.program.cells[0][3]?.params.reg).toBe('A');
+    expect(rep4.blueprint.program.cells[1][0]?.params).toEqual({ reg: 'A', src: 'A' });
+    expect(rep4.blueprint.program.cells[1][1]?.params).toEqual({ left: 'A', op: 'gt', right: 'B' });
+
+    // 6x6 allows C but repairs D/E; 8x8 allows D but repairs E
+    const cheat6: TankBlueprint = {
+      ...JSON.parse(JSON.stringify(DEFAULT_PLAYER_BLUEPRINT)),
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'compact_6x6' },
+      program: buildProgram(6, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'var_assign', params: { reg: 'C', src: 'enemy_dist' }, next: { x: 2, y: 0 } },
+        { x: 2, y: 0, type: 'cond_var_cmp', params: { left: 'C', op: 'lte', right: 'D' }, yes: null, no: null },
+      ]),
+    };
+    const rep6 = validateAndRepairBlueprint(cheat6);
+    expect(rep6.isValid).toBe(false);
+    expect(rep6.blueprint.program.cells[0][1]?.params).toEqual({ reg: 'C', src: 'enemy_dist' });
+    expect(rep6.blueprint.program.cells[0][2]?.params).toEqual({ left: 'C', op: 'lte', right: 'B' });
+
+    const cheat8: TankBlueprint = {
+      ...JSON.parse(JSON.stringify(DEFAULT_PLAYER_BLUEPRINT)),
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'standard_8x8' },
+      program: buildProgram(8, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'counter_op', params: { reg: 'D', op: 'set', value: 5 }, next: { x: 2, y: 0 } },
+        { x: 2, y: 0, type: 'var_assign', params: { reg: 'D', src: 'E' }, next: null },
+      ]),
+    };
+    const rep8 = validateAndRepairBlueprint(cheat8);
+    expect(rep8.isValid).toBe(false);
+    expect(rep8.blueprint.program.cells[0][1]?.params.reg).toBe('D');
+    expect(rep8.blueprint.program.cells[0][2]?.params).toEqual({ reg: 'D', src: 'A' });
+  });
+
+  it('accepts datalink SP and team coordinate options without repairs', () => {
+    const dlBp: TankBlueprint = {
+      ...JSON.parse(JSON.stringify(DEFAULT_PLAYER_BLUEPRINT)),
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'standard_8x8', subWeapon: 'datalink' },
+      program: buildProgram(8, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'var_assign', params: { reg: 'A', src: 'team_enemy_dist' }, next: { x: 2, y: 0 } },
+        { x: 2, y: 0, type: 'var_assign', params: { reg: 'B', src: 'team_hit_bearing' }, next: { x: 3, y: 0 } },
+        { x: 3, y: 0, type: 'act_turn_radar', params: { mode: 'team_enemy', angle: 60 }, next: { x: 4, y: 0 } },
+        { x: 4, y: 0, type: 'act_turn_body', params: { mode: 'team_hit', angle: 0, wait: 1 }, next: null },
+      ]),
+    };
+    const res = validateAndRepairBlueprint(dlBp);
+    expect(res.isValid).toBe(true);
+    expect(res.fixes).toEqual([]);
+  });
+
+  it('validates datalink preset pairs (36-39) numbering, weight, orthogonal wiring, and team coordination', () => {
+    const dlPresets = [
+      { bp: ENEMY_DL_ALPHA_VANGUARD, num: 36 },
+      { bp: ENEMY_DL_ALPHA_SUPPORT, num: 37 },
+      { bp: ENEMY_DL_BETA_VANGUARD, num: 38 },
+      { bp: ENEMY_DL_BETA_SUPPORT, num: 39 },
+    ];
+
+    for (const { bp, num } of dlPresets) {
+      expect(PRESET_FILE_NUMBERS[bp.id]).toBe(num);
+      expect(bp.assembly.subWeapon).toBe('datalink');
+      expect(calculateAssemblyWeight(bp.assembly).overweight, `${bp.id} weight`).toBe(false);
+
+      const check = validateAndRepairBlueprint(bp);
+      expect(check.isValid, `${bp.id} isValid`).toBe(true);
+      expect(check.fixes, `${bp.id} fixes`).toEqual([]);
+
+      const cells = bp.program.cells;
+      for (let y = 0; y < cells.length; y++) {
+        for (let x = 0; x < cells[y].length; x++) {
+          const cell = cells[y][x];
+          if (!cell) continue;
+          for (const target of [cell.next, cell.yes, cell.no]) {
+            if (!target) continue;
+            const manhattan = Math.abs(target.x - x) + Math.abs(target.y - y);
+            expect(manhattan, `${bp.id} (${x},${y}) -> (${target.x},${target.y})`).toBe(1);
+          }
+        }
+      }
+
+      const py = transpileProgramToLines(
+        bp.program,
+        bp.name,
+        false,
+        bp.assembly.radar,
+        bp.assembly.chassis,
+        bp.assembly.mainGun,
+        bp.assembly.subWeapon
+      )
+        .map((l) => l.text)
+        .join('\n');
+      const reparsed = parsePythonSourceToProgram(py, bp.program.gridSize, bp.program.coordinateMode);
+      expect(reparsed.ok, `${bp.id} python reparse`).toBe(true);
+    }
+
+    // Team coordination: Support aims radar & advances toward team_enemy shared by Vanguard
+    const stAlpha = createBattleState({
+      player: ENEMY_DL_ALPHA_SUPPORT,
+      enemies: [ENEMY_DL_ALPHA_VANGUARD, ENEMY_DUMMY],
+      arenaSize: 'large',
+      playerSpawn: { x: 200, y: 500, bodyAngle: 0, turretAngle: 0, radarAngle: 0 },
+      enemySpawns: [
+        { x: 450, y: 500, bodyAngle: 90, turretAngle: 90, radarAngle: 90 },
+        { x: 950, y: 500, bodyAngle: 270, turretAngle: 270, radarAngle: 270 },
+      ],
+      teamBattle: true,
+      enableDataLink: true,
+    });
+    stAlpha.tanks[1].team = 'player';
+    stAlpha.tanks[1].detectedEnemy = {
+      id: stAlpha.tanks[2].id,
+      x: 950,
+      y: 500,
+      vx: 0,
+      vy: 0,
+      speed: 0,
+      heading: 270,
+      distance: 500,
+      bearingFromBody: 0,
+      bearingFromTurret: 0,
+      absoluteBearing: 90,
+      hp: 130,
+      maxHp: 130,
+      lastSeenTick: 1,
+    };
+    const alphaRes = runTankChipProgram(
+      stAlpha.tanks[0],
+      1,
+      stAlpha.arena,
+      stAlpha.projectiles,
+      stAlpha.tanks
+    );
+    expect(stAlpha.tanks[0].counters.A).toBe(750);
+    expect(alphaRes.commands.radarTurnDelta).toBeCloseTo(90, 5);
+    expect(alphaRes.commands.bodyTurnDelta).toBeCloseTo(105, 5);
+    expect(alphaRes.commands.targetSpeedRatio).toBeCloseTo(0.75, 5);
+
+    // Team rescue: Beta Vanguard steers toward hit teammate (team_hit)
+    const stBeta = createBattleState({
+      player: ENEMY_DL_BETA_VANGUARD,
+      enemies: [ENEMY_DL_BETA_SUPPORT, ENEMY_DUMMY],
+      arenaSize: 'large',
+      playerSpawn: { x: 300, y: 500, bodyAngle: 0, turretAngle: 0, radarAngle: 0 },
+      enemySpawns: [
+        { x: 300, y: 200, bodyAngle: 90, turretAngle: 90, radarAngle: 90 },
+        { x: 1000, y: 200, bodyAngle: 270, turretAngle: 270, radarAngle: 270 },
+      ],
+      teamBattle: true,
+      enableDataLink: true,
+    });
+    stBeta.tanks[1].team = 'player';
+    stBeta.tanks[1].lastAttackHitTick = 1;
+    const betaRes = runTankChipProgram(
+      stBeta.tanks[0],
+      1,
+      stBeta.arena,
+      stBeta.projectiles,
+      stBeta.tanks
+    );
+    expect(stBeta.tanks[0].counters.B).toBe(300);
+    expect(betaRes.commands.bodyTurnDelta).toBeCloseTo(0, 5); // already facing North toward ally at y=200
+    expect(betaRes.commands.targetSpeedRatio).toBe(1);
+
+    // 2v2 simulation (Set A vs Set B) runs cleanly and engages in combat
+    let teamBattle = createBattleState({
+      player: ENEMY_DL_ALPHA_VANGUARD,
+      enemies: [ENEMY_DL_ALPHA_SUPPORT, ENEMY_DL_BETA_VANGUARD, ENEMY_DL_BETA_SUPPORT],
+      arenaSize: 'large',
+      teamBattle: true,
+      enableDataLink: true,
+    });
+    teamBattle.tanks[1].team = 'player';
+    for (let t = 0; t < 400 && teamBattle.status === 'running'; t++) {
+      teamBattle = stepBattleTick(teamBattle);
+    }
+    const totalShots = teamBattle.tanks.reduce((sum, tk) => sum + tk.stats.shotsFired, 0);
+    expect(totalShots).toBeGreaterThan(0);
   });
 });

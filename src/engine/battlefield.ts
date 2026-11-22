@@ -35,9 +35,11 @@ import {
 import {
   circleIntersectsRect,
   clamp,
+  deriveTankRngSeed,
   hasLineOfSight,
   normalizeAngle180,
   normalizeAngle360,
+  normalizeMatchSeed,
   vectorToAngle,
 } from './math';
 import {
@@ -94,6 +96,7 @@ export interface BattlefieldConfig {
   cpuRegulation: CpuRegulationId;
   disableWeapons: boolean;
   disableSubWeapons: boolean;
+  enableDataLink?: boolean;
   outerWallMode: OuterWallMode;
   zoneMode: ArenaZoneMode;
   gravityPreset: GravityPresetId;
@@ -1049,7 +1052,7 @@ export const BATTLEFIELD_RULE_REGISTRY: Record<BattlefieldRuleId, BattlefieldRul
       const kickoffSeed =
         config.obstacleSeed >= 0
           ? config.obstacleSeed
-          : Math.floor(Math.random() * 1_000_000_000);
+          : (state.matchSeed ?? normalizeMatchSeed());
       state.football = {
         x: state.arena.width / 2,
         y: state.arena.height / 2,
@@ -1444,6 +1447,7 @@ export const DEFAULT_BATTLEFIELD_CONFIG: BattlefieldConfig = {
   cpuRegulation: 'any',
   disableWeapons: false,
   disableSubWeapons: false,
+  enableDataLink: false,
   outerWallMode: 'normal',
   zoneMode: 'none',
   gravityPreset: 'normal',
@@ -2274,8 +2278,15 @@ export function generateBattlefieldZones(
 
 export function createBattlefieldMatchState(
   participants: BattlefieldParticipant[],
-  config: BattlefieldConfig
+  config: BattlefieldConfig,
+  matchSeedOverride?: number
 ): BattleState {
+  const matchSeed =
+    matchSeedOverride !== undefined && Number.isFinite(matchSeedOverride)
+      ? normalizeMatchSeed(matchSeedOverride)
+      : config.obstacleSeed >= 0
+        ? normalizeMatchSeed(config.obstacleSeed)
+        : normalizeMatchSeed();
   const sizeSpec = ARENA_SIZE_SPECS[config.arenaSize] ?? ARENA_SIZE_SPECS.large;
   const maxTicks = Math.max(200, Math.round(config.maxSeconds * 20));
   const obstacles = generateArenaObstacles(
@@ -2302,6 +2313,7 @@ export function createBattlefieldMatchState(
     ...(zones.length > 0 ? { tiles: zones } : {}),
     teamBattle: true,
     multiTeamMode: true,
+    enableDataLink: Boolean(config.enableDataLink),
     disableWeapons: Boolean(config.disableWeapons),
     disableSubWeapons: Boolean(config.disableWeapons || config.disableSubWeapons),
     outerWallMode: config.outerWallMode ?? 'normal',
@@ -2323,7 +2335,9 @@ export function createBattlefieldMatchState(
       `bf_tank_${idx}`,
       idx === 0 ? 'player' : 'enemy',
       bp,
-      spawn
+      spawn,
+      1,
+      deriveTankRngSeed(matchSeed, idx)
     );
     runtime.teamId = p.teamId;
     runtime.playerName = p.entry.playerName || bp.author || 'Player';
@@ -2339,6 +2353,7 @@ export function createBattlefieldMatchState(
 
   const state: BattleState = {
     tick: 0,
+    matchSeed,
     arena,
     tanks,
     projectiles: [],
@@ -3429,6 +3444,9 @@ export function formatConfigConditionSuffix(cfg: BattlefieldConfig): string {
   if (cfg.sandstormPreset && cfg.sandstormPreset !== 'none') {
     parts.push(SANDSTORM_PRESET_SPECS[cfg.sandstormPreset]?.shortLabel ?? cfg.sandstormPreset);
   }
+  if (cfg.enableDataLink) {
+    parts.push('データリンク');
+  }
   return parts.length > 0 ? ` / ${parts.join(' / ')}` : '';
 }
 
@@ -3668,6 +3686,7 @@ export function loadBattlefieldSession(): BattlefieldSessionSnapshot | null {
     const cfg: BattlefieldConfig = {
       ...DEFAULT_BATTLEFIELD_CONFIG,
       ...parsed.config,
+      enableDataLink: Boolean(parsed.config.enableDataLink),
       seriesFormat: parsed.config.seriesFormat === 'bo3' ? 'bo3' : 'bo1',
       randomizeSeedPerMatch: Boolean(parsed.config.randomizeSeedPerMatch),
     };

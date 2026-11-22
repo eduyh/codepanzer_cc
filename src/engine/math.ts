@@ -397,3 +397,25 @@ export function computeWallAwayTurnSign(
   return relEscape >= 0 ? 1 : -1;
 }
 
+export function normalizeMatchSeed(seed?: number): number {
+  if (seed !== undefined && Number.isFinite(seed)) {
+    return Math.trunc(seed) >>> 0;
+  }
+  return (Date.now() ^ Math.floor(Math.random() * 0x100000000)) >>> 0;
+}
+
+export function deriveTankRngSeed(matchSeed: number, slotIndex: number): number {
+  let h = ((matchSeed >>> 0) ^ Math.imul((slotIndex + 1) >>> 0, 0x9e3779b1)) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+export function nextMulberry32(state: number): { value: number; nextState: number } {
+  const nextState = (state + 0x6d2b79f5) >>> 0;
+  let r = Math.imul(nextState ^ (nextState >>> 15), 1 | nextState);
+  r = (r ^ (r + Math.imul(r ^ (r >>> 7), 61 | r))) >>> 0;
+  const value = ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  return { value, nextState };
+}
+

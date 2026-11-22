@@ -1768,6 +1768,18 @@ export const BattlefieldApp: React.FC = () => {
                 </label>
 
                 <label
+                  className={`bf-check-pill ${config.enableDataLink ? 'is-accent' : ''}`}
+                  title="ONにすると、チーム戦でSP「データリンク受信機」装備機が味方の捕捉敵・被弾座標を自動受信できます"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.enableDataLink)}
+                    onChange={(e) => updateConfigField('enableDataLink', e.target.checked)}
+                  />
+                  <span>📡 データリンク</span>
+                </label>
+
+                <label
                   className={`bf-check-pill ${config.randomizeSeedPerMatch ? 'is-accent' : ''}`}
                   title="各試合・Bo3各セットごとに障害物シードをランダム抽選（戦車サッカー・障害物なしを除く）"
                 >
@@ -2256,6 +2268,9 @@ export const BattlefieldApp: React.FC = () => {
               )}
               {!config.disableWeapons && config.disableSubWeapons && (
                 <span className="bf-tag is-warn">🚫 副武装禁止</span>
+              )}
+              {activeMatchConfig.enableDataLink && (
+                <span className="bf-tag is-accent">📡 データリンク</span>
               )}
             </div>
             <div className="bf-clock-pill">

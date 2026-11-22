@@ -4,7 +4,16 @@ export type RadarId = 'wide' | 'balanced' | 'long';
 export type GridSize = 4 | 6 | 8 | 12;
 export const ALLOWED_GRID_SIZES: GridSize[] = [4, 6, 8, 12];
 export type CpuId = 'mini_4x4' | 'compact_6x6' | 'standard_8x8' | 'large_12x12';
-export type SubWeaponId = 'none' | 'missile' | 'mine' | 'shield' | 'smoke' | 'boost' | 'decoy';
+export type RegisterId = 'A' | 'B' | 'C' | 'D' | 'E';
+export type SubWeaponId =
+  | 'none'
+  | 'missile'
+  | 'mine'
+  | 'shield'
+  | 'smoke'
+  | 'boost'
+  | 'decoy'
+  | 'datalink';
 
 export type CoordinateMode = 'relative' | 'absolute';
 export type ObstacleMode = 'none' | 'few' | 'many' | 'maze';
@@ -65,6 +74,7 @@ export interface CpuSpec {
   weight: number;
   gridSize: GridSize;
   maxStepsPerTick: number;
+  registers: readonly RegisterId[];
 }
 
 export interface SubWeaponSpec {
@@ -92,6 +102,7 @@ export type ChipType =
   | 'loop_while'
   | 'loop_for'
   | 'counter_op'
+  | 'var_assign'
   | 'random_op'
   | 'mode_set'
   | 'cond_enemy_detected'
@@ -104,9 +115,17 @@ export type ChipType =
   | 'cond_sub_ready'
   | 'cond_hp_below'
   | 'cond_counter'
+  | 'cond_var_cmp'
   | 'cond_incoming_shell'
   | 'cond_under_lock'
   | 'cond_mode'
+  | 'cond_line_of_sight'
+  | 'cond_speed'
+  | 'cond_enemy_hp'
+  | 'cond_enemy_facing'
+  | 'cond_enemy_speed'
+  | 'cond_time_left'
+  | 'cond_sp_ammo'
   | 'cond_floor_tile'
   | 'cond_mission_state'
   | 'act_move'
@@ -262,6 +281,7 @@ export interface DetectedTarget {
   bearingFromTurret: number; // -180..180
   absoluteBearing: number; // 0..360 (North=0)
   hp: number;
+  maxHp?: number;
   lastSeenTick: number;
 }
 
@@ -339,6 +359,7 @@ export interface TankRuntime {
   bountyCoolingMult?: number;
   lastAttackerId?: string | null;
   lastAttackerTick?: number;
+  rngState?: number;
   counters: Record<string, number>;
   loopCounters: Record<string, number>;
   loopStack?: Array<{
@@ -516,6 +537,7 @@ export interface ArenaConfig {
   learningRule?: LearningGoalRule;
   teamBattle?: boolean;
   multiTeamMode?: boolean;
+  enableDataLink?: boolean;
   disableWeapons?: boolean;
   disableSubWeapons?: boolean;
   outerWallMode?: OuterWallMode;
@@ -589,6 +611,7 @@ export interface DecoyEntity {
 
 export interface BattleState {
   tick: number;
+  matchSeed?: number;
   arena: ArenaConfig;
   tanks: TankRuntime[];
   projectiles: Projectile[];

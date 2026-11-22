@@ -2,6 +2,7 @@ import {
   calculateAssemblyWeight,
   CHASSIS_SPECS,
   computeShellMetrics,
+  getAllowedRegistersForGridSize,
   MAIN_GUN_SPECS,
   RADAR_MEMORY_TICKS,
   RADAR_SPECS,
@@ -30,10 +31,12 @@ import {
   angleToVector,
   circleIntersectsRect,
   clamp,
+  deriveTankRngSeed,
   distanceBetween,
   hasLineOfSight,
   normalizeAngle180,
   normalizeAngle360,
+  normalizeMatchSeed,
   vectorToAngle,
 } from './math';
 
@@ -257,7 +260,8 @@ export function createTankRuntime(
   team: 'player' | 'enemy',
   rawBlueprint: TankBlueprint,
   spawn: SpawnPoint,
-  hpScale = 1
+  hpScale = 1,
+  rngState?: number
 ): TankRuntime {
   const blueprint = validateAndRepairBlueprint(rawBlueprint).blueprint;
   const chassis = CHASSIS_SPECS[blueprint.assembly.chassis];
@@ -266,6 +270,11 @@ export function createTankRuntime(
   const turretAngle = normalizeAngle360(spawn.turretAngle ?? bodyAngle);
   const radarAngle = normalizeAngle360(spawn.radarAngle ?? turretAngle);
   const maxHp = Math.max(1, Math.round(chassis.maxHp * hpScale));
+  const allowedRegs = getAllowedRegistersForGridSize(blueprint.program.gridSize);
+  const initialCounters: Record<string, number> = {};
+  for (const reg of allowedRegs) {
+    initialCounters[reg] = 0;
+  }
 
   return {
     id,
@@ -301,7 +310,8 @@ export function createTankRuntime(
     killedById: null,
     invulnerableTicks: 0,
     respawnTicks: 0,
-    counters: { A: 0, B: 0 },
+    rngState: rngState !== undefined ? (rngState >>> 0) : deriveTankRngSeed(0, 0),
+    counters: initialCounters,
     loopCounters: {},
     loopStack: [],
     moveState: null,
@@ -355,7 +365,10 @@ export function createBattleState(options: {
   enemySpawns?: SpawnPoint[];
   enemyHpScale?: number;
   teamBattle?: boolean;
+  enableDataLink?: boolean;
+  matchSeed?: number;
 }): BattleState {
+  const matchSeed = normalizeMatchSeed(options.matchSeed);
   const sizeSpec = ARENA_SIZE_SPECS[options.arenaSize ?? 'large'] ?? ARENA_SIZE_SPECS.large;
   const arena: ArenaConfig = {
     sizeId: sizeSpec.id,
@@ -374,6 +387,7 @@ export function createBattleState(options: {
       : {}),
     ...(options.learningRule ? { learningRule: { ...options.learningRule } } : {}),
     teamBattle: Boolean(options.teamBattle),
+    enableDataLink: Boolean(options.enableDataLink),
   };
 
   const defaultSpawns = getSpawnsForArena(arena.width, arena.height);
@@ -393,7 +407,7 @@ export function createBattleState(options: {
     color: getAutoTankColor(0),
   };
   const tanks: TankRuntime[] = [
-    createTankRuntime('player', 'player', playerBp, pSpawn),
+    createTankRuntime('player', 'player', playerBp, pSpawn, 1, deriveTankRngSeed(matchSeed, 0)),
   ];
 
   enemyList.forEach((rawEnemy, idx) => {
@@ -409,11 +423,21 @@ export function createBattleState(options: {
         ? eSpawn
         : defaultSpawns[slot]);
     const tankId = slot === 1 ? 'enemy' : `enemy_${slot}`;
-    tanks.push(createTankRuntime(tankId, 'enemy', enemyBp, spawn, options.enemyHpScale ?? 1));
+    tanks.push(
+      createTankRuntime(
+        tankId,
+        'enemy',
+        enemyBp,
+        spawn,
+        options.enemyHpScale ?? 1,
+        deriveTankRngSeed(matchSeed, slot)
+      )
+    );
   });
 
   return {
     tick: 0,
+    matchSeed,
     arena,
     tanks,
     projectiles: [],
@@ -448,6 +472,7 @@ function updateRadarScan(
     speed: number;
     heading: number;
     hp: number;
+    maxHp: number;
   }
   let bestTarget: RadarCandidate | null = null;
   let bestDist = Infinity;
@@ -483,6 +508,7 @@ function updateRadarScan(
         speed: other.speed,
         heading: other.bodyAngle,
         hp: other.hp,
+        maxHp: other.maxHp,
       });
     }
 
@@ -498,6 +524,7 @@ function updateRadarScan(
         speed: 0,
         heading: 0,
         hp: decoy.hp,
+        maxHp: 25,
       });
     }
   }
@@ -515,6 +542,7 @@ function updateRadarScan(
         speed,
         heading: speed > 1e-4 ? vectorToAngle(ball.vx, ball.vy) : 0,
         hp: 100,
+        maxHp: 100,
       });
     }
   } else if (
@@ -536,6 +564,7 @@ function updateRadarScan(
         speed,
         heading: speed > 1e-4 ? vectorToAngle(vx, vy) : 0,
         hp: tgt.hp,
+        maxHp: tgt.maxHp,
       });
     }
   }
@@ -575,6 +604,7 @@ function updateRadarScan(
     bearingFromTurret: normalizeAngle180(bestBearing - tank.turretAngle),
     absoluteBearing: bestBearing,
     hp: matched.hp,
+    maxHp: matched.maxHp,
     lastSeenTick: state.tick,
   };
 }

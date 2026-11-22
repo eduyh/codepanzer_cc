@@ -12,7 +12,12 @@ import {
   Unlink,
   Upload,
 } from 'lucide-react';
-import { CHIP_CATEGORY_LABELS, CHIP_DEFINITIONS, CHIP_LIST } from '../data/chips';
+import {
+  CHIP_CATEGORY_LABELS,
+  CHIP_DEFINITIONS,
+  CHIP_LIST,
+  isDataLinkParamOption,
+} from '../data/chips';
 import {
   calculateAssemblyWeight,
   CHASSIS_SPECS,
@@ -20,6 +25,8 @@ import {
   CPU_SPECS,
   cpuIdForGridSize,
   FIRE_POWER_TIER_LABELS,
+  getAllowedRegistersForGridSize,
+  isRegisterId,
   MAIN_GUN_SPECS,
   normalizeFirePowerTier,
   RADAR_SPECS,
@@ -177,6 +184,24 @@ function summarizeChipParams(cell: GridCell, lang: DisplayLang): string {
       if (p.mode === 'turret_rel') {
         return `${lang === 'en' ? `t${sign}${ang}°` : `砲塔${sign}${ang}°`}${waitTag}`;
       }
+      if (p.mode === 'center') {
+        if (ang === 0) {
+          return `${lang === 'en' ? 'ctr' : '中央'}${waitTag}`;
+        }
+        return `${lang === 'en' ? `ctr${sign}${ang}°` : `中央${sign}${ang}°`}${waitTag}`;
+      }
+      if (p.mode === 'team_enemy') {
+        if (ang === 0) {
+          return `${lang === 'en' ? 't.en' : '共有敵'}${waitTag}`;
+        }
+        return `${lang === 'en' ? `t.en${sign}${ang}°` : `共有敵${sign}${ang}°`}${waitTag}`;
+      }
+      if (p.mode === 'team_hit') {
+        if (ang === 0) {
+          return `${lang === 'en' ? 't.hit' : '味被弾'}${waitTag}`;
+        }
+        return `${lang === 'en' ? `t.hit${sign}${ang}°` : `味被弾${sign}${ang}°`}${waitTag}`;
+      }
       return `${ang}°${waitTag}`;
     }
     case 'act_turn_turret': {
@@ -190,6 +215,8 @@ function summarizeChipParams(cell: GridCell, lang: DisplayLang): string {
     }
     case 'act_turn_radar':
       if (p.mode === 'lock_enemy') return lang === 'en' ? 'lock' : '追尾';
+      if (p.mode === 'team_enemy') return lang === 'en' ? 't.en' : '共有敵';
+      if (p.mode === 'team_hit') return lang === 'en' ? 't.hit' : '味被弾';
       if (p.mode === 'sweep') return lang === 'en' ? `±${p.angle ?? 60}°` : `首振±${p.angle ?? 60}°`;
       return `${p.angle}°`;
     case 'act_aim_enemy':
@@ -228,9 +255,28 @@ function summarizeChipParams(cell: GridCell, lang: DisplayLang): string {
       const reg = String(p.reg ?? 'A') === 'ENEMY_DIST' ? 'ed' : String(p.reg ?? 'A').toLowerCase();
       return `${reg}${p.op === 'gte' ? '>=' : p.op === 'lte' ? '<=' : p.op === 'eq' ? '==' : '%'}${p.value}`;
     }
+    case 'cond_var_cmp': {
+      const l = String(p.left ?? 'A').toLowerCase();
+      const r = String(p.right ?? 'B').toLowerCase();
+      const opMap: Record<string, string> = {
+        lt: '<',
+        lte: '<=',
+        gt: '>',
+        gte: '>=',
+        eq: '==',
+        neq: '!=',
+      };
+      return `${l}${opMap[String(p.op ?? 'lt')] ?? '<'}${r}`;
+    }
     case 'counter_op': {
       const reg = String(p.reg ?? 'A').toLowerCase();
       return `${reg}${p.op === 'inc' ? '+=' : p.op === 'dec' ? '-=' : '='}${p.value}`;
+    }
+    case 'var_assign': {
+      const reg = String(p.reg ?? 'A').toLowerCase();
+      const rawSrc = String(p.src ?? 'enemy_dist');
+      const src = isRegisterId(rawSrc) ? rawSrc.toLowerCase() : rawSrc;
+      return `${reg}=${src}`;
     }
     case 'random_op': {
       const reg = String(p.reg ?? 'A').toLowerCase();
@@ -239,6 +285,29 @@ function summarizeChipParams(cell: GridCell, lang: DisplayLang): string {
     case 'mode_set':
     case 'cond_mode':
       return `m=${p.mode}`;
+    case 'cond_line_of_sight':
+      return Number(p.checkAlly ?? 0) === 1
+        ? lang === 'en'
+          ? 'los+ally'
+          : '味方遮蔽'
+        : lang === 'en'
+          ? 'clear'
+          : '壁判定';
+    case 'cond_speed':
+      return `${p.op === 'gte' ? '>=' : '<='}${p.percent ?? 20}%`;
+    case 'cond_enemy_hp':
+      return `${p.op === 'gte' ? '>=' : '<='}${p.percent ?? 40}%`;
+    case 'cond_enemy_facing': {
+      const z = String(p.zone ?? 'rear');
+      if (lang === 'en') return z;
+      return z === 'front' ? '正面' : z === 'side' ? '側面' : '背面';
+    }
+    case 'cond_enemy_speed':
+      return `${p.op === 'gte' ? '>=' : '<='}${Number(p.speed ?? 1.0).toFixed(1)}`;
+    case 'cond_time_left':
+      return `${p.op === 'gte' ? '>=' : '<='}${p.seconds ?? 30}s`;
+    case 'cond_sp_ammo':
+      return `${p.op === 'lte' ? '<=' : p.op === 'eq' ? '==' : '>='}${p.ammo ?? 1}`;
     case 'cond_floor_tile': {
       const t = String(p.target ?? 'goal');
       const edgeTag = Number(p.edge ?? 0) === 1 ? (lang === 'en' ? ' [1x]' : ' [踏]') : '';
@@ -321,12 +390,42 @@ function formatPythonConditionExpr(type: ChipType, params: Record<string, string
       const op = p.op === 'gte' ? '>=' : p.op === 'lte' ? '<=' : p.op === 'eq' ? '==' : '%';
       return p.op === 'mod0' ? `${reg} % ${p.value} == 0` : `${reg} ${op} ${p.value}`;
     }
+    case 'cond_var_cmp': {
+      const l = String(p.left ?? 'A').toLowerCase();
+      const r = String(p.right ?? 'B').toLowerCase();
+      const opMap: Record<string, string> = {
+        lt: '<',
+        lte: '<=',
+        gt: '>',
+        gte: '>=',
+        eq: '==',
+        neq: '!=',
+      };
+      return `${l} ${opMap[String(p.op ?? 'lt')] ?? '<'} ${r}`;
+    }
     case 'cond_incoming_shell':
       return `incoming_shell(radius=${p.maxDist ?? 220})`;
     case 'cond_under_lock':
       return 'under_lock()';
     case 'cond_mode':
       return `mode == ${p.mode ?? 1}`;
+    case 'cond_line_of_sight':
+      return Number(p.checkAlly ?? 0) === 1 ? 'has_los(check_ally=True)' : 'has_los()';
+    case 'cond_speed':
+      return `speed_pct ${p.op === 'gte' ? '>=' : '<='} ${p.percent ?? 20}`;
+    case 'cond_enemy_hp':
+      return `enemy_hp_pct ${p.op === 'gte' ? '>=' : '<='} ${p.percent ?? 40}`;
+    case 'cond_enemy_facing':
+      return `enemy_facing("${p.zone ?? 'rear'}")`;
+    case 'cond_enemy_speed': {
+      const spdNum = Number(p.speed ?? 1.0);
+      const spdStr = Number.isInteger(spdNum) ? `${spdNum}.0` : String(spdNum);
+      return `enemy_speed ${p.op === 'gte' ? '>=' : '<='} ${spdStr}`;
+    }
+    case 'cond_time_left':
+      return `time_left ${p.op === 'gte' ? '>=' : '<='} ${p.seconds ?? 30}`;
+    case 'cond_sp_ammo':
+      return `sp_ammo ${p.op === 'lte' ? '<=' : p.op === 'eq' ? '==' : '>='} ${p.ammo ?? 1}`;
     case 'cond_floor_tile': {
       const edgeSuffix = Number(p.edge ?? 0) === 1 ? ', edge=True' : '';
       return `on_tile("${p.target ?? 'goal'}"${edgeSuffix})`;
@@ -359,6 +458,12 @@ function formatPythonActionStmt(type: ChipType, params: Record<string, string | 
       const op = p.op === 'inc' ? '+=' : p.op === 'dec' ? '-=' : '=';
       return `${reg} ${op} ${p.value}`;
     }
+    case 'var_assign': {
+      const reg = String(p.reg ?? 'A').toLowerCase();
+      const rawSrc = String(p.src ?? 'enemy_dist');
+      const src = isRegisterId(rawSrc) ? rawSrc.toLowerCase() : rawSrc;
+      return `${reg} = ${src}`;
+    }
     case 'random_op': {
       const reg = String(p.reg ?? 'A').toLowerCase();
       return `${reg} = random.randint(${p.min ?? 0}, ${p.max ?? 1})`;
@@ -373,6 +478,12 @@ function formatPythonActionStmt(type: ChipType, params: Record<string, string | 
         : `move(speed=${p.speedPercent ?? 80})`;
     case 'act_turn_body': {
       const waitSuffix = Number(p.wait ?? 0) === 1 ? ', wait=True' : '';
+      if (
+        (p.mode === 'center' || p.mode === 'team_enemy' || p.mode === 'team_hit') &&
+        Number(p.angle ?? 0) === 0
+      ) {
+        return `turn_body(mode="${p.mode}"${waitSuffix})`;
+      }
       return `turn_body(mode="${p.mode ?? 'auto'}", angle=${p.angle ?? 4}${waitSuffix})`;
     }
     case 'act_turn_turret': {
@@ -382,9 +493,11 @@ function formatPythonActionStmt(type: ChipType, params: Record<string, string | 
     case 'act_aim_enemy':
       return `aim_enemy(lead="${p.lead ?? 'direct'}", offset=${p.offset ?? 0})`;
     case 'act_turn_radar':
-      return p.mode === 'lock_enemy'
-        ? 'turn_radar(mode="lock_enemy")'
-        : `turn_radar(mode="${p.mode ?? 'sweep'}", angle=${p.angle ?? 60})`;
+      if (p.mode === 'lock_enemy') return 'turn_radar(mode="lock_enemy")';
+      if ((p.mode === 'team_enemy' || p.mode === 'team_hit') && Number(p.angle ?? 60) === 60) {
+        return `turn_radar(mode="${p.mode}")`;
+      }
+      return `turn_radar(mode="${p.mode ?? 'sweep'}", angle=${p.angle ?? 60})`;
     case 'act_fire': {
       const waitSuffix = Number(p.wait ?? 0) === 1 ? ', wait=True' : '';
       return `fire_main(power="${normalizeFirePowerTier(p.power)}"${waitSuffix})`;
@@ -410,6 +523,22 @@ function formatPythonPrintStmt(type: ChipType, params: Record<string, string | n
       return 'print(f"hp={hp_percent}%")';
     case 'cond_under_lock':
       return 'print(f"under_lock={under_lock()}")';
+    case 'cond_line_of_sight':
+      return Number(params.checkAlly ?? 0) === 1
+        ? 'print(f"has_los={has_los(check_ally=True)}")'
+        : 'print(f"has_los={has_los()}")';
+    case 'cond_speed':
+      return 'print(f"speed_pct={speed_pct}%")';
+    case 'cond_enemy_hp':
+      return 'print(f"enemy_hp_pct={enemy_hp_pct}%")';
+    case 'cond_enemy_facing':
+      return `print(f"enemy_facing=${String(params.zone ?? 'rear')}")`;
+    case 'cond_enemy_speed':
+      return 'print(f"enemy_speed={enemy_speed}")';
+    case 'cond_time_left':
+      return 'print(f"time_left={time_left}s")';
+    case 'cond_sp_ammo':
+      return 'print(f"sp_ammo={sp_ammo}")';
     case 'cond_counter': {
       const v =
         String(params.reg ?? 'A') === 'ENEMY_DIST'
@@ -417,7 +546,13 @@ function formatPythonPrintStmt(type: ChipType, params: Record<string, string | n
           : String(params.reg ?? 'A').toLowerCase();
       return `print(f"${v}={${v}}")`;
     }
+    case 'cond_var_cmp': {
+      const l = String(params.left ?? 'A').toLowerCase();
+      const r = String(params.right ?? 'B').toLowerCase();
+      return `print(f"${l}={${l}}, ${r}={${r}}")`;
+    }
     case 'counter_op':
+    case 'var_assign':
     case 'random_op': {
       const v = String(params.reg ?? 'A').toLowerCase();
       return `print(f"${v}={${v}}")`;
@@ -618,7 +753,9 @@ export function transpileProgramToLines(
     },
     {
       text: withJaComments
-        ? `${subWeaponCodeText}  # ${sSpec.name} (回数${sSpec.maxAmmo} / クールダウン${sSpec.cooldownTicks}t)`
+        ? subWeaponId === 'datalink'
+          ? `${subWeaponCodeText}  # ${sSpec.name} (常時受信 / 重量${sSpec.weight}t)`
+          : `${subWeaponCodeText}  # ${sSpec.name} (回数${sSpec.maxAmmo} / クールダウン${sSpec.cooldownTicks}t)`
         : subWeaponCodeText,
       syntaxHelp: subWeaponHelp,
     },
@@ -1144,6 +1281,8 @@ export const GridEditor: React.FC<GridEditorProps> = ({
       if (!mapped) return null;
       return Math.abs(mapped.x - rx) + Math.abs(mapped.y - ry) === 1 ? mapped : null;
     };
+    const nextAllowedRegs = getAllowedRegistersForGridSize(nextSize);
+    let clampedRegCount = 0;
     for (let ny = 0; ny < nextSize; ny++) {
       for (let nx = 0; nx < nextSize; nx++) {
         const c = nextCells[ny][nx];
@@ -1151,14 +1290,54 @@ export const GridEditor: React.FC<GridEditorProps> = ({
         c.next = remapLink(nx, ny, c.next);
         c.yes = remapLink(nx, ny, c.yes);
         c.no = remapLink(nx, ny, c.no);
+        if (
+          c.type === 'counter_op' ||
+          c.type === 'random_op' ||
+          c.type === 'cond_counter' ||
+          c.type === 'var_assign'
+        ) {
+          const curReg = String(c.params.reg ?? 'A');
+          if (
+            !(c.type === 'cond_counter' && curReg === 'ENEMY_DIST') &&
+            !(nextAllowedRegs as readonly string[]).includes(curReg)
+          ) {
+            c.params.reg = 'A';
+            clampedRegCount++;
+          }
+        }
+        if (c.type === 'var_assign') {
+          const curSrc = String(c.params.src ?? 'enemy_dist');
+          if (isRegisterId(curSrc) && !nextAllowedRegs.includes(curSrc)) {
+            c.params.src = 'A';
+            clampedRegCount++;
+          }
+        }
+        if (c.type === 'cond_var_cmp') {
+          const curLeft = String(c.params.left ?? 'A');
+          if (!(nextAllowedRegs as readonly string[]).includes(curLeft)) {
+            c.params.left = 'A';
+            clampedRegCount++;
+          }
+          const curRight = String(c.params.right ?? 'B');
+          if (!(nextAllowedRegs as readonly string[]).includes(curRight)) {
+            c.params.right = 'B';
+            clampedRegCount++;
+          }
+        }
       }
     }
 
+    const notices: string[] = [];
     if (fit.outOfBoundsCount > 0) {
-      setGridSizeNotice({
-        type: 'info',
-        text: `範囲外の ${fit.outOfBoundsCount} ブロックを ${nextSize}×${nextSize} 内に自動再配置しました。`,
-      });
+      notices.push(`範囲外の ${fit.outOfBoundsCount} ブロックを ${nextSize}×${nextSize} 内に自動再配置しました。`);
+    }
+    if (clampedRegCount > 0) {
+      notices.push(
+        `${nextSize}×${nextSize} CPU で未対応の変数参照 (${clampedRegCount}箇所) を a/b に自動調整しました。`
+      );
+    }
+    if (notices.length > 0) {
+      setGridSizeNotice({ type: 'info', text: notices.join(' ') });
     } else {
       setGridSizeNotice(null);
     }
@@ -2099,6 +2278,12 @@ export const GridEditor: React.FC<GridEditorProps> = ({
                               if (sid === 'none') {
                                 return { value: sid, label: `${sp.name} (${sp.weight}t)` };
                               }
+                              if (sid === 'datalink') {
+                                return {
+                                  value: sid,
+                                  label: `${sp.name} (常時パッシブ / ${sp.weight}t)`,
+                                };
+                              }
                               const unit = sid === 'mine' || sid === 'missile' ? '発' : '回';
                               return {
                                 value: sid,
@@ -2483,7 +2668,24 @@ export const GridEditor: React.FC<GridEditorProps> = ({
                               handleUpdateParam(field.key, isNumeric ? Number(raw) : raw);
                             }}
                           >
-                            {field.options?.map((opt) => {
+                            {(field.options ?? [])
+                              .filter((opt) => {
+                                if (
+                                  isDataLinkParamOption(opt.value) &&
+                                  safeSubWeaponId !== 'datalink' &&
+                                  String(selectedCell.params[field.key] ?? '') !== String(opt.value)
+                                ) {
+                                  return false;
+                                }
+                                const isRegField =
+                                  field.key === 'reg' ||
+                                  field.key === 'left' ||
+                                  field.key === 'right' ||
+                                  (selectedCell.type === 'var_assign' && field.key === 'src');
+                                if (!isRegField || !isRegisterId(opt.value)) return true;
+                                return getAllowedRegistersForGridSize(size).includes(opt.value);
+                              })
+                              .map((opt) => {
                               if (selectedCell.type === 'act_fire' && field.key === 'power') {
                                 const tier = normalizeFirePowerTier(opt.value, safeMainGunId);
                                 const tierPower = equippedGunSpec.powerTiers[tier];

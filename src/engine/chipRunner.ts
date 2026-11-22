@@ -2,6 +2,8 @@ import { CHIP_DEFINITIONS } from '../data/chips';
 import {
   CHASSIS_SPECS,
   CPU_SPECS,
+  getAllowedRegistersForGridSize,
+  isRegisterId,
   MAIN_GUN_SPECS,
   normalizeFirePowerTier,
   RADAR_MEMORY_TICKS,
@@ -26,13 +28,97 @@ import {
   clamp,
   computeWallAwayTurnSign,
   distanceBetween,
+  hasLineOfSight,
+  nextMulberry32,
   normalizeAngle180,
   normalizeAngle360,
   ProximityTarget,
   raycastWallDistance,
   scanProximity,
+  segmentIntersectsCircle,
   vectorToAngle,
 } from './math';
+
+export const TEAM_HIT_SHARE_TICKS = 60;
+
+function isAlliedTank(
+  a: { team: 'player' | 'enemy'; teamId?: string },
+  b: { team: 'player' | 'enemy'; teamId?: string },
+  arena: ArenaConfig
+): boolean {
+  if (arena.multiTeamMode && a.teamId && b.teamId) {
+    return a.teamId === b.teamId;
+  }
+  return Boolean(arena.teamBattle && a.team === b.team);
+}
+
+function canReceiveDataLink(tank: TankRuntime, arena: ArenaConfig): boolean {
+  return Boolean(
+    arena.enableDataLink &&
+      (arena.teamBattle || arena.multiTeamMode) &&
+      tank.blueprint.assembly.subWeapon === 'datalink'
+  );
+}
+
+function resolveTeamDataLinkPoint(
+  kind: 'enemy' | 'hit',
+  tank: TankRuntime,
+  tick: number,
+  arena: ArenaConfig,
+  tanks: TankRuntime[]
+): { x: number; y: number; dist: number; exactBearing: number; bearing: number } | null {
+  if (!canReceiveDataLink(tank, arena)) return null;
+  let bestDist = Infinity;
+  let bestX = 0;
+  let bestY = 0;
+  let found = false;
+
+  for (const other of tanks) {
+    if (other.id === tank.id || other.hp <= 0) continue;
+    if (!isAlliedTank(other, tank, arena)) continue;
+
+    let candX: number | null = null;
+    let candY: number | null = null;
+    if (kind === 'enemy') {
+      if (other.detectedEnemy && tick - other.detectedEnemy.lastSeenTick <= RADAR_MEMORY_TICKS) {
+        candX = other.detectedEnemy.x;
+        candY = other.detectedEnemy.y;
+      }
+    } else {
+      if (other.lastAttackHitTick >= 0 && tick - other.lastAttackHitTick <= TEAM_HIT_SHARE_TICKS) {
+        candX = other.x;
+        candY = other.y;
+      }
+    }
+    if (candX === null || candY === null) continue;
+
+    const d = distanceBetween(tank.x, tank.y, candX, candY);
+    if (d < bestDist) {
+      bestDist = d;
+      bestX = candX;
+      bestY = candY;
+      found = true;
+    }
+  }
+
+  if (!found) return null;
+  const exactBearing =
+    bestDist > 1e-4 ? vectorToAngle(bestX - tank.x, bestY - tank.y) : tank.bodyAngle;
+  return {
+    x: bestX,
+    y: bestY,
+    dist: Math.round(bestDist),
+    exactBearing,
+    bearing: Math.round(normalizeAngle360(exactBearing)) % 360,
+  };
+}
+
+function computeSpeedPercent(tank: TankRuntime): number {
+  const chassis = CHASSIS_SPECS[tank.blueprint.assembly.chassis];
+  const vecSpeed = Math.hypot(tank.vx, tank.vy);
+  const actualSpeed = vecSpeed > 1e-6 ? vecSpeed : Math.abs(tank.speed);
+  return Math.round(clamp((actualSpeed / Math.max(0.1, chassis.maxSpeed)) * 100, 0, 100));
+}
 
 export function findStartCell(cells: (GridCell | null)[][]): GridCoord | null {
   for (let y = 0; y < cells.length; y++) {
@@ -340,7 +426,7 @@ export function runTankChipProgram(
       const coordKey = `${current.x},${current.y}`;
       const result = evaluateCondition(cell, coordKey, tank, tick, arena, projectiles, tanks, commands);
       if (Number(cell.params._print ?? 0) === 1 && cell.type !== 'start') {
-        pushPrintOutput(formatChipDebugPrint(cell, tank, result, coordKey));
+        pushPrintOutput(formatChipDebugPrint(cell, tank, result, coordKey, arena, tick));
       }
       branch = result ? 'yes' : 'no';
       nextCoord = result ? cell.yes ?? null : cell.no ?? null;
@@ -469,7 +555,7 @@ export function runTankChipProgram(
         }
         if (!isFixedTurret) {
           const resolved = isBody
-            ? resolveBodyTurnDelta(cell.params, tank, tick, arena, coordMode, commands)
+            ? resolveBodyTurnDelta(cell.params, tank, tick, arena, coordMode, commands, tanks)
             : resolveTurretTurnDelta(cell.params, tank, coordMode);
           if (resolved.delta !== null && Math.abs(resolved.delta) > 0.5) {
             const curAngle = isBody ? tank.bodyAngle : tank.turretAngle;
@@ -509,7 +595,8 @@ export function runTankChipProgram(
         coordMode,
         gun.speedBonus,
         radar.turnRate,
-        commands
+        commands,
+        tanks
       );
       if (Number(cell.params._print ?? 0) === 1 && cell.type !== 'start') {
         pushPrintOutput(formatChipDebugPrint(cell, tank));
@@ -554,7 +641,9 @@ function formatChipDebugPrint(
   cell: GridCell,
   tank: TankRuntime,
   condResult?: boolean,
-  coordKey?: string
+  coordKey?: string,
+  arena?: ArenaConfig,
+  tick?: number
 ): string {
   const p = cell.params;
   const tf = condResult ? 'True' : 'False';
@@ -590,12 +679,55 @@ function formatChipDebugPrint(
       const cur = reg === 'ENEMY_DIST' ? (tank.enemyDist ?? '-') : (tank.counters[reg] ?? 0);
       return `${lbl}: ${tf} (${cur})`;
     }
+    case 'cond_var_cmp': {
+      const l = String(p.left ?? 'A').toUpperCase();
+      const r = String(p.right ?? 'B').toUpperCase();
+      const opMap: Record<string, string> = {
+        lt: '<',
+        lte: '<=',
+        gt: '>',
+        gte: '>=',
+        eq: '==',
+        neq: '!=',
+      };
+      const sym = opMap[String(p.op ?? 'lt')] ?? '<';
+      return `${l.toLowerCase()}${sym}${r.toLowerCase()}: ${tf} (${tank.counters[l] ?? 0},${tank.counters[r] ?? 0})`;
+    }
     case 'cond_incoming_shell':
       return `shell_near(${p.maxDist ?? 220}): ${tf}`;
     case 'cond_under_lock':
       return `under_lock: ${tf}`;
     case 'cond_mode':
       return `mode==${p.mode ?? 1}: ${tf} (m=${tank.mode})`;
+    case 'cond_line_of_sight':
+      return `has_los(${Number(p.checkAlly ?? 0) === 1 ? 'ally' : ''}): ${tf}`;
+    case 'cond_speed':
+      return `speed_pct ${p.op === 'gte' ? '>=' : '<='} ${p.percent ?? 20}%: ${tf} (${computeSpeedPercent(tank)}%)`;
+    case 'cond_enemy_hp': {
+      const hpPct =
+        tank.detectedEnemy && (tank.detectedEnemy.maxHp ?? 100) > 0
+          ? Math.round((tank.detectedEnemy.hp / Math.max(1, tank.detectedEnemy.maxHp ?? 100)) * 100)
+          : '-';
+      return `e_hp ${p.op === 'gte' ? '>=' : '<='} ${p.percent ?? 40}%: ${tf} (${hpPct}%)`;
+    }
+    case 'cond_enemy_facing':
+      return `e_facing(${p.zone ?? 'rear'}): ${tf}`;
+    case 'cond_enemy_speed': {
+      const curSpd = tank.detectedEnemy
+        ? (Math.hypot(tank.detectedEnemy.vx, tank.detectedEnemy.vy) > 1e-6
+            ? Math.hypot(tank.detectedEnemy.vx, tank.detectedEnemy.vy)
+            : Math.abs(tank.detectedEnemy.speed)
+          ).toFixed(1)
+        : '-';
+      return `e_spd ${p.op === 'gte' ? '>=' : '<='} ${p.speed ?? 1.0}: ${tf} (${curSpd})`;
+    }
+    case 'cond_time_left': {
+      const remSec =
+        arena && tick !== undefined ? Math.max(0, (arena.maxTicks - tick) / 20).toFixed(1) : '?';
+      return `time_left ${p.op === 'gte' ? '>=' : '<='} ${p.seconds ?? 30}s: ${tf} (${remSec}s)`;
+    }
+    case 'cond_sp_ammo':
+      return `sp_ammo ${p.op === 'lte' ? '<=' : p.op === 'eq' ? '==' : '>='} ${p.ammo ?? 1}: ${tf} (${tank.subAmmo})`;
     case 'cond_floor_tile':
       return `on_tile(${p.target ?? 'goal'}${Number(p.edge ?? 0) === 1 ? ',edge' : ''}): ${tf}`;
     case 'cond_mission_state': {
@@ -619,6 +751,12 @@ function formatChipDebugPrint(
       const reg = String(p.reg ?? 'A');
       return `${reg.toLowerCase()} = ${tank.counters[reg] ?? 0}`;
     }
+    case 'var_assign': {
+      const reg = String(p.reg ?? 'A');
+      const rawSrc = String(p.src ?? 'enemy_dist');
+      const srcLbl = isRegisterId(rawSrc) ? rawSrc.toLowerCase() : rawSrc;
+      return `${reg.toLowerCase()} = ${tank.counters[reg] ?? 0} (${srcLbl})`;
+    }
     case 'random_op': {
       const reg = String(p.reg ?? 'A');
       return `rand -> ${reg.toLowerCase()}=${tank.counters[reg] ?? 0}`;
@@ -633,6 +771,9 @@ function formatChipDebugPrint(
       const waitTag = Number(p.wait ?? 0) === 1 ? '(待)' : '';
       if (p.mode === 'wall_away') return `turn_body(回避${p.angle ?? 12}°)${waitTag}`;
       if (p.mode === 'turret_rel') return `turn_body(砲塔${p.angle ?? 0}°)${waitTag}`;
+      if (p.mode === 'center') return `turn_body(中央${p.angle ?? 0}°)${waitTag}`;
+      if (p.mode === 'team_enemy') return `turn_body(共有敵${p.angle ?? 0}°)${waitTag}`;
+      if (p.mode === 'team_hit') return `turn_body(味方被弾${p.angle ?? 0}°)${waitTag}`;
       return p.mode === 'enemy_rel'
         ? `turn_body(敵${p.angle ?? 0}°)${waitTag}`
         : `turn_body(${p.angle ?? 4}°)${waitTag}`;
@@ -646,6 +787,8 @@ function formatChipDebugPrint(
       return `aim(${p.lead ?? 'direct'})`;
     case 'act_turn_radar':
       if (p.mode === 'lock_enemy') return 'radar(lock)';
+      if (p.mode === 'team_enemy') return 'radar(team_enemy)';
+      if (p.mode === 'team_hit') return 'radar(team_hit)';
       if (p.mode === 'sweep') return `radar(±${p.angle ?? 60}°)`;
       return `radar(${p.angle ?? 14}°)`;
     case 'act_fire': {
@@ -670,6 +813,31 @@ function getActiveEnemyDist(tank: TankRuntime, tick: number): number | null {
   }
   tank.enemyDist = null;
   return null;
+}
+
+function getActiveEnemyHpPct(tank: TankRuntime, tick: number): number | null {
+  if (tank.detectedEnemy && tick - tank.detectedEnemy.lastSeenTick <= RADAR_MEMORY_TICKS) {
+    const maxHp = Math.max(1, tank.detectedEnemy.maxHp ?? 100);
+    return Math.round((tank.detectedEnemy.hp / maxHp) * 100);
+  }
+  return null;
+}
+
+function getActiveEnemySpeed(tank: TankRuntime, tick: number): number | null {
+  if (tank.detectedEnemy && tick - tank.detectedEnemy.lastSeenTick <= RADAR_MEMORY_TICKS) {
+    const vecSpeed = Math.hypot(tank.detectedEnemy.vx, tank.detectedEnemy.vy);
+    return vecSpeed > 1e-6 ? vecSpeed : Math.abs(tank.detectedEnemy.speed);
+  }
+  return null;
+}
+
+function resolveAllowedReg(
+  rawReg: unknown,
+  allowedRegs: readonly string[],
+  fallback = 'A'
+): string {
+  const upper = String(rawReg ?? fallback).trim().toUpperCase();
+  return allowedRegs.includes(upper) ? upper : fallback;
 }
 
 function computeRadarSweepDelta(tank: TankRuntime, rawHalfArc: number): number {
@@ -1017,21 +1185,38 @@ function evaluateCondition(
       return (tank.hp / tank.maxHp) * 100 <= threshold;
     }
     case 'cond_counter': {
-      const reg = String(p.reg ?? 'A');
+      const allowedRegs = getAllowedRegistersForGridSize(tank.blueprint.program.gridSize);
+      const rawReg = String(p.reg ?? 'A');
       const op = String(p.op ?? 'gte');
       const val = Number(p.value ?? 60);
       let cur: number;
-      if (reg === 'ENEMY_DIST') {
+      if (rawReg === 'ENEMY_DIST') {
         const d = getActiveEnemyDist(tank, tick);
         if (d === null) return false;
         cur = d;
       } else {
+        const reg = resolveAllowedReg(rawReg, allowedRegs, 'A');
         cur = tank.counters[reg] ?? 0;
       }
       if (op === 'gte') return cur >= val;
       if (op === 'lte') return cur <= val;
       if (op === 'eq') return cur === val;
       if (op === 'mod0') return val !== 0 && cur % val === 0;
+      return false;
+    }
+    case 'cond_var_cmp': {
+      const allowedRegs = getAllowedRegistersForGridSize(tank.blueprint.program.gridSize);
+      const leftReg = resolveAllowedReg(p.left, allowedRegs, 'A');
+      const rightReg = resolveAllowedReg(p.right, allowedRegs, 'B');
+      const lv = tank.counters[leftReg] ?? 0;
+      const rv = tank.counters[rightReg] ?? 0;
+      const op = String(p.op ?? 'lt');
+      if (op === 'lt') return lv < rv;
+      if (op === 'lte') return lv <= rv;
+      if (op === 'gt') return lv > rv;
+      if (op === 'gte') return lv >= rv;
+      if (op === 'eq') return lv === rv;
+      if (op === 'neq') return lv !== rv;
       return false;
     }
     case 'cond_incoming_shell': {
@@ -1070,6 +1255,87 @@ function evaluateCondition(
     }
     case 'cond_mode': {
       return tank.mode === Number(p.mode ?? 0);
+    }
+    case 'cond_line_of_sight': {
+      if (!tank.detectedEnemy || tick - tank.detectedEnemy.lastSeenTick > RADAR_MEMORY_TICKS) {
+        return false;
+      }
+      if (!hasLineOfSight(tank.x, tank.y, tank.detectedEnemy.x, tank.detectedEnemy.y, arena.obstacles)) {
+        return false;
+      }
+      if (Number(p.checkAlly ?? 0) === 1 && (arena.teamBattle || arena.multiTeamMode)) {
+        for (const other of tanks) {
+          if (other.id === tank.id || other.id === tank.detectedEnemy.id || other.hp <= 0) {
+            continue;
+          }
+          if (!isAlliedTank(other, tank, arena)) continue;
+          const allyRadius = CHASSIS_SPECS[other.blueprint.assembly.chassis].radius + 4;
+          if (
+            segmentIntersectsCircle(
+              tank.x,
+              tank.y,
+              tank.detectedEnemy.x,
+              tank.detectedEnemy.y,
+              other.x,
+              other.y,
+              allyRadius
+            )
+          ) {
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+    case 'cond_speed': {
+      const speedPct = computeSpeedPercent(tank);
+      const threshold = Number(p.percent ?? 20);
+      return String(p.op ?? 'lte') === 'gte' ? speedPct >= threshold : speedPct <= threshold;
+    }
+    case 'cond_enemy_hp': {
+      if (!tank.detectedEnemy || tick - tank.detectedEnemy.lastSeenTick > RADAR_MEMORY_TICKS) {
+        return false;
+      }
+      const maxHp = Math.max(1, tank.detectedEnemy.maxHp ?? 100);
+      const enemyHpPct = (tank.detectedEnemy.hp / maxHp) * 100;
+      const threshold = Number(p.percent ?? 40);
+      return String(p.op ?? 'lte') === 'gte' ? enemyHpPct >= threshold : enemyHpPct <= threshold;
+    }
+    case 'cond_enemy_facing': {
+      if (!tank.detectedEnemy || tick - tank.detectedEnemy.lastSeenTick > RADAR_MEMORY_TICKS) {
+        return false;
+      }
+      const bearingFromEnemyToMe = vectorToAngle(
+        tank.x - tank.detectedEnemy.x,
+        tank.y - tank.detectedEnemy.y
+      );
+      const rel = Math.abs(normalizeAngle180(bearingFromEnemyToMe - tank.detectedEnemy.heading));
+      const actualZone = rel <= 45 ? 'front' : rel >= 135 ? 'rear' : 'side';
+      return actualZone === String(p.zone ?? 'rear');
+    }
+    case 'cond_enemy_speed': {
+      if (!tank.detectedEnemy || tick - tank.detectedEnemy.lastSeenTick > RADAR_MEMORY_TICKS) {
+        return false;
+      }
+      const vecSpeed = Math.hypot(tank.detectedEnemy.vx, tank.detectedEnemy.vy);
+      const actualEnemySpeed = vecSpeed > 1e-6 ? vecSpeed : Math.abs(tank.detectedEnemy.speed);
+      const threshold = Number(p.speed ?? 1.0);
+      return String(p.op ?? 'lte') === 'gte'
+        ? actualEnemySpeed >= threshold
+        : actualEnemySpeed <= threshold;
+    }
+    case 'cond_time_left': {
+      const remainingSec = Math.max(0, (arena.maxTicks - tick) / 20);
+      const sec = Number(p.seconds ?? 30);
+      return String(p.op ?? 'lte') === 'gte' ? remainingSec >= sec : remainingSec <= sec;
+    }
+    case 'cond_sp_ammo': {
+      const curAmmo = tank.subAmmo;
+      const targetAmmo = Number(p.ammo ?? 1);
+      const op = String(p.op ?? 'gte');
+      if (op === 'lte') return curAmmo <= targetAmmo;
+      if (op === 'eq') return curAmmo === targetAmmo;
+      return curAmmo >= targetAmmo;
     }
     case 'cond_floor_tile': {
       const target = String(p.target ?? 'goal');
@@ -1153,7 +1419,8 @@ function resolveBodyTurnDelta(
   tick: number,
   arena: ArenaConfig,
   coordMode: 'relative' | 'absolute',
-  commands: TankTickCommands
+  commands: TankTickCommands,
+  tanks: TankRuntime[] = []
 ): TurnResolveResult {
   const rawMode = String(p.mode ?? 'auto');
   const effectiveMode =
@@ -1187,6 +1454,40 @@ function resolveBodyTurnDelta(
   if (effectiveMode === 'last_hit') {
     if (tank.lastHitAngle !== null) {
       const targetAbsAngle = normalizeAngle360(tank.lastHitAngle + ang);
+      return {
+        axis: 'body',
+        isDelta: false,
+        delta: normalizeAngle180(targetAbsAngle - tank.bodyAngle),
+        targetAbsAngle,
+      };
+    }
+    return { axis: 'body', isDelta: false, delta: null, targetAbsAngle: tank.bodyAngle };
+  }
+  if (effectiveMode === 'center') {
+    const dx = arena.width / 2 - tank.x;
+    const dy = arena.height / 2 - tank.y;
+    if (Math.hypot(dx, dy) <= 1e-4) {
+      return { axis: 'body', isDelta: false, delta: 0, targetAbsAngle: tank.bodyAngle };
+    }
+    const absBearing = vectorToAngle(dx, dy);
+    const targetAbsAngle = normalizeAngle360(absBearing + ang);
+    return {
+      axis: 'body',
+      isDelta: false,
+      delta: normalizeAngle180(targetAbsAngle - tank.bodyAngle),
+      targetAbsAngle,
+    };
+  }
+  if (effectiveMode === 'team_enemy' || effectiveMode === 'team_hit') {
+    const pt = resolveTeamDataLinkPoint(
+      effectiveMode === 'team_enemy' ? 'enemy' : 'hit',
+      tank,
+      tick,
+      arena,
+      tanks
+    );
+    if (pt) {
+      const targetAbsAngle = normalizeAngle360(pt.exactBearing + ang);
       return {
         axis: 'body',
         isDelta: false,
@@ -1282,7 +1583,8 @@ function executeActionCell(
   coordMode: 'relative' | 'absolute',
   gunSpeedBonus: number,
   _radarTurnRate: number,
-  commands: TankTickCommands
+  commands: TankTickCommands,
+  tanks: TankRuntime[] = []
 ): void {
   const p = cell.params;
 
@@ -1294,7 +1596,8 @@ function executeActionCell(
     case 'act_halt':
       break;
     case 'counter_op': {
-      const reg = String(p.reg ?? 'A');
+      const allowedRegs = getAllowedRegistersForGridSize(tank.blueprint.program.gridSize);
+      const reg = resolveAllowedReg(p.reg, allowedRegs, 'A');
       const op = String(p.op ?? 'inc');
       const val = Number(p.value ?? 1);
       const cur = tank.counters[reg] ?? 0;
@@ -1303,13 +1606,53 @@ function executeActionCell(
       else if (op === 'set') tank.counters[reg] = val;
       break;
     }
+    case 'var_assign': {
+      const allowedRegs = getAllowedRegistersForGridSize(tank.blueprint.program.gridSize);
+      const reg = resolveAllowedReg(p.reg, allowedRegs, 'A');
+      const src = String(p.src ?? 'enemy_dist');
+      let assigned = 0;
+      if (isRegisterId(src)) {
+        assigned = (allowedRegs as readonly string[]).includes(src)
+          ? (tank.counters[src] ?? 0)
+          : 0;
+      } else if (src === 'enemy_dist') {
+        assigned = getActiveEnemyDist(tank, tick) ?? -1;
+      } else if (src === 'hp_percent') {
+        assigned = Math.round((tank.hp / Math.max(1, tank.maxHp)) * 100);
+      } else if (src === 'enemy_hp_pct') {
+        assigned = getActiveEnemyHpPct(tank, tick) ?? -1;
+      } else if (src === 'speed_pct') {
+        assigned = computeSpeedPercent(tank);
+      } else if (src === 'enemy_speed') {
+        const es = getActiveEnemySpeed(tank, tick);
+        assigned = es !== null ? Math.round(es * 10) / 10 : -1;
+      } else if (src === 'time_left') {
+        assigned = Math.round(Math.max(0, (arena.maxTicks - tick) / 20));
+      } else if (src === 'sp_ammo') {
+        assigned = tank.subAmmo;
+      } else if (src === 'mode') {
+        assigned = tank.mode;
+      } else if (src === 'team_enemy_dist' || src === 'team_enemy_bearing') {
+        const pt = resolveTeamDataLinkPoint('enemy', tank, tick, arena, tanks);
+        assigned = pt ? (src === 'team_enemy_dist' ? pt.dist : pt.bearing) : -1;
+      } else if (src === 'team_hit_dist' || src === 'team_hit_bearing') {
+        const pt = resolveTeamDataLinkPoint('hit', tank, tick, arena, tanks);
+        assigned = pt ? (src === 'team_hit_dist' ? pt.dist : pt.bearing) : -1;
+      }
+      tank.counters[reg] = assigned;
+      break;
+    }
     case 'random_op': {
-      const reg = String(p.reg ?? 'A');
+      const allowedRegs = getAllowedRegistersForGridSize(tank.blueprint.program.gridSize);
+      const reg = resolveAllowedReg(p.reg, allowedRegs, 'A');
       const rawMin = Math.trunc(Number(p.min ?? 0));
       const rawMax = Math.trunc(Number(p.max ?? 1));
       const lo = Math.min(rawMin, rawMax);
       const hi = Math.max(rawMin, rawMax);
-      tank.counters[reg] = Math.floor(Math.random() * (hi - lo + 1)) + lo;
+      const curState = (tank.rngState ?? 0x12345678) >>> 0;
+      const { value, nextState } = nextMulberry32(curState);
+      tank.rngState = nextState;
+      tank.counters[reg] = Math.floor(value * (hi - lo + 1)) + lo;
       break;
     }
     case 'mode_set': {
@@ -1322,7 +1665,7 @@ function executeActionCell(
       break;
     }
     case 'act_turn_body': {
-      const resolved = resolveBodyTurnDelta(p, tank, tick, arena, coordMode, commands);
+      const resolved = resolveBodyTurnDelta(p, tank, tick, arena, coordMode, commands, tanks);
       if (resolved.delta !== null) {
         commands.bodyTurnDelta = resolved.delta;
       }
@@ -1390,6 +1733,19 @@ function executeActionCell(
         } else {
           commands.radarTurnDelta = computeRadarSweepDelta(tank, ang);
         }
+      } else if (effectiveMode === 'team_enemy' || effectiveMode === 'team_hit') {
+        const pt = resolveTeamDataLinkPoint(
+          effectiveMode === 'team_enemy' ? 'enemy' : 'hit',
+          tank,
+          tick,
+          arena,
+          tanks
+        );
+        if (pt) {
+          commands.radarTurnDelta = normalizeAngle180(pt.exactBearing - tank.radarAngle);
+        } else {
+          commands.radarTurnDelta = computeRadarSweepDelta(tank, ang);
+        }
       } else if (effectiveMode === 'heading') {
         commands.radarTurnDelta = normalizeAngle180(ang - tank.radarAngle);
       } else {
@@ -1407,7 +1763,9 @@ function executeActionCell(
       if (
         !arena.disableWeapons &&
         !arena.disableSubWeapons &&
-        !isTankInTileKind(tank, arena, 'no_weapon')
+        !isTankInTileKind(tank, arena, 'no_weapon') &&
+        tank.blueprint.assembly.subWeapon !== 'none' &&
+        tank.blueprint.assembly.subWeapon !== 'datalink'
       ) {
         commands.useSubWeapon = true;
       }

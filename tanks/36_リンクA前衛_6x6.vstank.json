@@ -1,0 +1,390 @@
+{
+  "version": 1,
+  "id": "enemy_dl_alpha_vanguard",
+  "name": "リンクA前衛",
+  "author": "CodePanzer Official",
+  "color": "#0ea5e9",
+  "assembly": {
+    "chassis": "light",
+    "mainGun": "rapid",
+    "radar": "wide",
+    "cpu": "compact_6x6",
+    "subWeapon": "datalink"
+  },
+  "program": {
+    "gridSize": 6,
+    "coordinateMode": "relative",
+    "cells": [
+      [
+        {
+          "id": "c_0_0_0",
+          "type": "start",
+          "params": {},
+          "next": {
+            "x": 1,
+            "y": 0
+          },
+          "yes": null,
+          "no": null
+        },
+        {
+          "id": "c_1_1_0",
+          "type": "sub_call",
+          "params": {
+            "sub": "A"
+          },
+          "next": {
+            "x": 2,
+            "y": 0
+          },
+          "yes": null,
+          "no": null
+        },
+        {
+          "id": "c_2_2_0",
+          "type": "act_move",
+          "params": {
+            "speedPercent": 85,
+            "duration": 0
+          },
+          "next": {
+            "x": 3,
+            "y": 0
+          },
+          "yes": null,
+          "no": null
+        },
+        {
+          "id": "c_3_3_0",
+          "type": "cond_proximity",
+          "params": {
+            "mode": "approaching",
+            "target": "all",
+            "dist": 130
+          },
+          "next": null,
+          "yes": {
+            "x": 4,
+            "y": 0
+          },
+          "no": {
+            "x": 3,
+            "y": 1
+          }
+        },
+        {
+          "id": "c_4_4_0",
+          "type": "act_turn_body",
+          "params": {
+            "mode": "wall_away",
+            "angle": 24,
+            "wait": 0
+          },
+          "next": null,
+          "yes": null,
+          "no": null
+        },
+        {
+          "id": "c_9_5_0",
+          "type": "act_turn_body",
+          "params": {
+            "mode": "team_enemy",
+            "angle": 0,
+            "wait": 0
+          },
+          "next": null,
+          "yes": null,
+          "no": null
+        }
+      ],
+      [
+        null,
+        null,
+        {
+          "id": "c_6_2_1",
+          "type": "act_turn_body",
+          "params": {
+            "mode": "enemy_rel",
+            "angle": 25,
+            "wait": 0
+          },
+          "next": null,
+          "yes": null,
+          "no": null
+        },
+        {
+          "id": "c_5_3_1",
+          "type": "cond_enemy_detected",
+          "params": {
+            "maxAgeTicks": 24
+          },
+          "next": null,
+          "yes": {
+            "x": 2,
+            "y": 1
+          },
+          "no": {
+            "x": 4,
+            "y": 1
+          }
+        },
+        {
+          "id": "c_7_4_1",
+          "type": "var_assign",
+          "params": {
+            "reg": "A",
+            "src": "team_enemy_dist"
+          },
+          "next": {
+            "x": 5,
+            "y": 1
+          },
+          "yes": null,
+          "no": null
+        },
+        {
+          "id": "c_8_5_1",
+          "type": "cond_counter",
+          "params": {
+            "reg": "A",
+            "op": "gte",
+            "value": 0
+          },
+          "next": null,
+          "yes": {
+            "x": 5,
+            "y": 0
+          },
+          "no": {
+            "x": 5,
+            "y": 2
+          }
+        }
+      ],
+      [
+        null,
+        null,
+        null,
+        {
+          "id": "c_12_3_2",
+          "type": "act_turn_body",
+          "params": {
+            "mode": "team_hit",
+            "angle": 0,
+            "wait": 0
+          },
+          "next": null,
+          "yes": null,
+          "no": null
+        },
+        {
+          "id": "c_11_4_2",
+          "type": "cond_counter",
+          "params": {
+            "reg": "B",
+            "op": "gte",
+            "value": 0
+          },
+          "next": null,
+          "yes": {
+            "x": 3,
+            "y": 2
+          },
+          "no": {
+            "x": 4,
+            "y": 3
+          }
+        },
+        {
+          "id": "c_10_5_2",
+          "type": "var_assign",
+          "params": {
+            "reg": "B",
+            "src": "team_hit_dist"
+          },
+          "next": {
+            "x": 4,
+            "y": 2
+          },
+          "yes": null,
+          "no": null
+        }
+      ],
+      [
+        null,
+        null,
+        {
+          "id": "c_24_2_3",
+          "type": "act_turn_radar",
+          "params": {
+            "mode": "team_hit",
+            "angle": 75
+          },
+          "next": null,
+          "yes": null,
+          "no": null
+        },
+        null,
+        {
+          "id": "c_13_4_3",
+          "type": "act_turn_body",
+          "params": {
+            "mode": "delta",
+            "angle": 3,
+            "wait": 0
+          },
+          "next": null,
+          "yes": null,
+          "no": null
+        },
+        null
+      ],
+      [
+        null,
+        {
+          "id": "c_21_1_4",
+          "type": "var_assign",
+          "params": {
+            "reg": "A",
+            "src": "team_enemy_dist"
+          },
+          "next": {
+            "x": 2,
+            "y": 4
+          },
+          "yes": null,
+          "no": null
+        },
+        {
+          "id": "c_22_2_4",
+          "type": "cond_counter",
+          "params": {
+            "reg": "A",
+            "op": "gte",
+            "value": 0
+          },
+          "next": null,
+          "yes": {
+            "x": 3,
+            "y": 4
+          },
+          "no": {
+            "x": 2,
+            "y": 3
+          }
+        },
+        {
+          "id": "c_23_3_4",
+          "type": "act_turn_radar",
+          "params": {
+            "mode": "team_enemy",
+            "angle": 60
+          },
+          "next": null,
+          "yes": null,
+          "no": null
+        },
+        null,
+        {
+          "id": "c_20_5_4",
+          "type": "act_fire",
+          "params": {
+            "power": "normal",
+            "wait": 0
+          },
+          "next": null,
+          "yes": null,
+          "no": null
+        }
+      ],
+      [
+        {
+          "id": "c_14_0_5",
+          "type": "sub_def",
+          "params": {
+            "sub": "A"
+          },
+          "next": {
+            "x": 1,
+            "y": 5
+          },
+          "yes": null,
+          "no": null
+        },
+        {
+          "id": "c_15_1_5",
+          "type": "cond_enemy_detected",
+          "params": {
+            "maxAgeTicks": 24
+          },
+          "next": null,
+          "yes": {
+            "x": 2,
+            "y": 5
+          },
+          "no": {
+            "x": 1,
+            "y": 4
+          }
+        },
+        {
+          "id": "c_16_2_5",
+          "type": "act_turn_radar",
+          "params": {
+            "mode": "lock_enemy",
+            "angle": 60
+          },
+          "next": {
+            "x": 3,
+            "y": 5
+          },
+          "yes": null,
+          "no": null
+        },
+        {
+          "id": "c_17_3_5",
+          "type": "act_aim_enemy",
+          "params": {
+            "lead": "lead",
+            "offset": 0
+          },
+          "next": {
+            "x": 4,
+            "y": 5
+          },
+          "yes": null,
+          "no": null
+        },
+        {
+          "id": "c_18_4_5",
+          "type": "cond_enemy_sector",
+          "params": {
+            "ref": "turret",
+            "centerAngle": 0,
+            "halfWidth": 18,
+            "maxDist": 520
+          },
+          "next": null,
+          "yes": {
+            "x": 5,
+            "y": 5
+          },
+          "no": null
+        },
+        {
+          "id": "c_19_5_5",
+          "type": "cond_line_of_sight",
+          "params": {
+            "checkAlly": 0
+          },
+          "next": null,
+          "yes": {
+            "x": 5,
+            "y": 4
+          },
+          "no": null
+        }
+      ]
+    ]
+  }
+}

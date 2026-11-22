@@ -4,6 +4,8 @@ import {
   CPU_SPECS,
   cpuIdForGridSize,
   FIRE_POWER_TIERS,
+  getAllowedRegistersForGridSize,
+  isRegisterId,
   MAIN_GUN_SPECS,
   RADAR_SPECS,
   SUB_WEAPON_SPECS,
@@ -141,6 +143,7 @@ export function validateAndRepairBlueprint(input: TankBlueprint): GatekeeperResu
   }
 
   const isFixedTurret = Boolean(CHASSIS_SPECS[assembly.chassis]?.fixedTurret);
+  const allowedRegs = getAllowedRegistersForGridSize(gridSize);
 
   // 2. Program & chip parameter validation & repair
   if (bp.program && Array.isArray(bp.program.cells)) {
@@ -281,6 +284,48 @@ export function validateAndRepairBlueprint(input: TankBlueprint): GatekeeperResu
                 repairedParams[schema.key] = fbBool;
               }
             }
+          }
+        }
+
+        // Enforce CPU-size-scaled variable register bounds (4x4: A-B, 6x6: A-C, 8x8: A-D, 12x12: A-E)
+        if (
+          cell.type === 'counter_op' ||
+          cell.type === 'random_op' ||
+          cell.type === 'cond_counter' ||
+          cell.type === 'var_assign'
+        ) {
+          const curReg = String(repairedParams.reg ?? 'A');
+          const isSpecialEnemyDist = cell.type === 'cond_counter' && curReg === 'ENEMY_DIST';
+          if (!isSpecialEnemyDist && !(allowedRegs as readonly string[]).includes(curReg)) {
+            fixes.push(
+              `(${x},${y}) ${cell.type}.reg "${curReg}" disallowed on ${gridSize}x${gridSize} -> "A"`
+            );
+            repairedParams.reg = 'A';
+          }
+        }
+        if (cell.type === 'var_assign') {
+          const curSrc = String(repairedParams.src ?? 'enemy_dist');
+          if (isRegisterId(curSrc) && !allowedRegs.includes(curSrc)) {
+            fixes.push(
+              `(${x},${y}) ${cell.type}.src "${curSrc}" disallowed on ${gridSize}x${gridSize} -> "A"`
+            );
+            repairedParams.src = 'A';
+          }
+        }
+        if (cell.type === 'cond_var_cmp') {
+          const curLeft = String(repairedParams.left ?? 'A');
+          if (!(allowedRegs as readonly string[]).includes(curLeft)) {
+            fixes.push(
+              `(${x},${y}) ${cell.type}.left "${curLeft}" disallowed on ${gridSize}x${gridSize} -> "A"`
+            );
+            repairedParams.left = 'A';
+          }
+          const curRight = String(repairedParams.right ?? 'B');
+          if (!(allowedRegs as readonly string[]).includes(curRight)) {
+            fixes.push(
+              `(${x},${y}) ${cell.type}.right "${curRight}" disallowed on ${gridSize}x${gridSize} -> "B"`
+            );
+            repairedParams.right = 'B';
           }
         }
 

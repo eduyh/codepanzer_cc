@@ -1,5 +1,26 @@
 import { ChipDefinition, ChipType } from '../types/game';
 
+const REGISTER_OPTIONS = [
+  { value: 'A', label: '変数 a', labelEn: 'a' },
+  { value: 'B', label: '変数 b', labelEn: 'b' },
+  { value: 'C', label: '変数 c (6×6〜)', labelEn: 'c' },
+  { value: 'D', label: '変数 d (8×8〜)', labelEn: 'd' },
+  { value: 'E', label: '変数 e (12×12)', labelEn: 'e' },
+];
+
+export const DATALINK_PARAM_OPTIONS = new Set<string>([
+  'team_enemy',
+  'team_hit',
+  'team_enemy_dist',
+  'team_enemy_bearing',
+  'team_hit_dist',
+  'team_hit_bearing',
+]);
+
+export function isDataLinkParamOption(val: unknown): boolean {
+  return typeof val === 'string' && DATALINK_PARAM_OPTIONS.has(val);
+}
+
 export const CHIP_DEFINITIONS: Record<ChipType, ChipDefinition> = {
   start: {
     type: 'start',
@@ -198,17 +219,17 @@ export const CHIP_DEFINITIONS: Record<ChipType, ChipDefinition> = {
   counter_op: {
     type: 'counter_op',
     category: 'flow',
-    name: '変数代入 / 演算',
+    name: '変数加算 / リセット',
     nameEn: 'var += val',
     shortLabel: '変数演算',
     shortLabelEn: 'a += val',
     description:
-      '戦車が記憶している変数（a または b、初期値 0）の値を書き換えます。変数の値は次の Tick にも引き継がれます。\n・加算 (+=) / 減算 (-=)：現在の値に指定値を足す・引く（経過 Tick やタイル通過回数のカウントなど）。\n・代入 (=)：指定した値で上書きしてリセットします。',
+      '戦車が記憶している変数（a〜e、CPUサイズに応じて 2〜5 個・初期値 0）の値を書き換えます。変数の値は次の Tick にも引き継がれます。\n・加算 (+=) / 減算 (-=)：現在の値に指定値を足す・引く（経過 Tick やタイル通過回数のカウントなど）。\n・代入 (=)：指定した値で上書きしてリセットします。',
     pythonSyntax: 'a += 1',
     conceptTag: '変数と複合代入演算子 (=, +=, -=)',
-    signatureInfo: '変数: a, b (int) → 値の更新 (=, +=, -=)',
+    signatureInfo: '変数: a〜e (CPUサイズ依存) → 値の更新 (=, +=, -=)',
     learningTip:
-      'プログラムの = は「右の値を左の変数に入れる（代入）」という意味です。\na += 1 は a = a + 1（現在の a に 1 を足して上書きする）の省略形で、a -= 1 は 1 を引きます。変数 a・b の値は次の Tick にもそのまま記憶されます。',
+      'プログラムの = は「右の値を左の変数に入れる（代入）」という意味です。\na += 1 は a = a + 1（現在の a に 1 を足して上書きする）の省略形で、a -= 1 は 1 を引きます。使用できる変数は 4×4: a,b / 6×6: a〜c / 8×8: a〜d / 12×12: a〜e です。',
     isCondition: false,
     defaultParams: { reg: 'A', op: 'inc', value: 1 },
     paramSchema: [
@@ -217,10 +238,7 @@ export const CHIP_DEFINITIONS: Record<ChipType, ChipDefinition> = {
         label: '変数名',
         labelEn: 'var',
         type: 'select',
-        options: [
-          { value: 'A', label: '変数 a', labelEn: 'a' },
-          { value: 'B', label: '変数 b', labelEn: 'b' },
-        ],
+        options: REGISTER_OPTIONS,
       },
       {
         key: 'op',
@@ -236,6 +254,57 @@ export const CHIP_DEFINITIONS: Record<ChipType, ChipDefinition> = {
       { key: 'value', label: '値', labelEn: 'value', type: 'number', min: -999, max: 999, step: 1 },
     ],
   },
+  var_assign: {
+    type: 'var_assign',
+    category: 'flow',
+    name: '変数代入 (コピー / センサー記憶)',
+    nameEn: 'var = source',
+    shortLabel: '変数代入',
+    shortLabelEn: 'a = src',
+    description:
+      '指定した変数（a〜e、CPUサイズに応じて 2〜5 個）に、別の変数の値または現在のセンサー値をコピーして記憶します。\n・変数のコピー (b = a)：前 Tick の値を別変数へ退避できます。\n・センサー値の記憶 (a = enemy_dist など)：現在の敵距離・HP%・速度・残り時間・SP残弾・mode を保存します（敵未検知時は敵系センサーに -1 が入ります）。',
+    pythonSyntax: 'a = enemy_dist',
+    conceptTag: '変数コピー・センサー値の代入 (=)',
+    signatureInfo: '代入先: a〜e ← コピー元変数 (a〜e) または センサー値',
+    learningTip:
+      'b = a のように前の値を取り出しておいてから a = enemy_dist で最新の敵距離を記憶し、「if 変数どうし比較 (a < b)」へ繋ぐと、敵が近づいているか離れているかを自力で判定できます。',
+    isCondition: false,
+    defaultParams: { reg: 'A', src: 'enemy_dist' },
+    paramSchema: [
+      {
+        key: 'reg',
+        label: '代入先変数',
+        labelEn: 'target_var',
+        type: 'select',
+        options: REGISTER_OPTIONS,
+      },
+      {
+        key: 'src',
+        label: '代入元の変数 / センサー',
+        labelEn: 'source',
+        type: 'select',
+        options: [
+          { value: 'A', label: '変数 a のコピー', labelEn: 'a' },
+          { value: 'B', label: '変数 b のコピー', labelEn: 'b' },
+          { value: 'C', label: '変数 c のコピー (6×6〜)', labelEn: 'c' },
+          { value: 'D', label: '変数 d のコピー (8×8〜)', labelEn: 'd' },
+          { value: 'E', label: '変数 e のコピー (12×12)', labelEn: 'e' },
+          { value: 'enemy_dist', label: '敵距離 (enemy_dist)', labelEn: 'enemy_dist' },
+          { value: 'hp_percent', label: '自機HP% (hp_percent)', labelEn: 'hp_percent' },
+          { value: 'enemy_hp_pct', label: '敵HP% (enemy_hp_pct)', labelEn: 'enemy_hp_pct' },
+          { value: 'speed_pct', label: '自機速度% (speed_pct)', labelEn: 'speed_pct' },
+          { value: 'enemy_speed', label: '敵速度 (enemy_speed)', labelEn: 'enemy_speed' },
+          { value: 'time_left', label: '残り時間 (time_left)', labelEn: 'time_left' },
+          { value: 'sp_ammo', label: 'SP残弾 (sp_ammo)', labelEn: 'sp_ammo' },
+          { value: 'mode', label: '状態変数 (mode)', labelEn: 'mode' },
+          { value: 'team_enemy_dist', label: '味方共有の敵距離 (team_enemy_dist)', labelEn: 'team_enemy_dist' },
+          { value: 'team_enemy_bearing', label: '味方共有の敵方位 (team_enemy_bearing)', labelEn: 'team_enemy_bearing' },
+          { value: 'team_hit_dist', label: '被弾味方の距離 (team_hit_dist)', labelEn: 'team_hit_dist' },
+          { value: 'team_hit_bearing', label: '被弾味方の方位 (team_hit_bearing)', labelEn: 'team_hit_bearing' },
+        ],
+      },
+    ],
+  },
   random_op: {
     type: 'random_op',
     category: 'flow',
@@ -244,12 +313,12 @@ export const CHIP_DEFINITIONS: Record<ChipType, ChipDefinition> = {
     shortLabel: '乱数代入',
     shortLabelEn: 'randint()',
     description:
-      '最小値 (min) 以上・最大値 (max) 以下のランダムな整数を作り、変数（a または b）に代入します。\n直後に「if 変数比較」を繋ぐことで、左右どちらへ避けるかを毎回ランダムに切り替える不規則回避などが組めます。',
+      '最小値 (min) 以上・最大値 (max) 以下のランダムな整数を作り、変数（a〜e、CPUサイズに応じて 2〜5 個）に代入します。\n直後に「if 変数比較」を繋ぐことで、左右どちらへ避けるかを毎回ランダムに切り替える不規則回避などが組めます。',
     pythonSyntax: 'a = random.randint(0, 1)',
     conceptTag: '乱数関数と戻り値の代入 (random)',
     signatureInfo: '引数: min: int, max: int → 戻り値: int (min <= N <= max)',
     learningTip:
-      'random モジュールの randint(最小値, 最大値) 関数を呼び出し、返ってきたランダムな整数（戻り値）を左辺の変数 a または b に代入します。\n例えば a = random.randint(0, 1) と書くと、実行されるたびに 0 か 1 のどちらかがランダムに変数 a に入ります。',
+      'random モジュールの randint(最小値, 最大値) 関数を呼び出し、返ってきたランダムな整数（戻り値）を左辺の変数（a〜e）に代入します。\n例えば a = random.randint(0, 1) と書くと、実行されるたびに 0 か 1 のどちらかがランダムに変数 a に入ります。',
     isCondition: false,
     defaultParams: { reg: 'A', min: 0, max: 1 },
     paramSchema: [
@@ -258,10 +327,7 @@ export const CHIP_DEFINITIONS: Record<ChipType, ChipDefinition> = {
         label: '代入先変数',
         labelEn: 'var',
         type: 'select',
-        options: [
-          { value: 'A', label: '変数 a', labelEn: 'a' },
-          { value: 'B', label: '変数 b', labelEn: 'b' },
-        ],
+        options: REGISTER_OPTIONS,
       },
       { key: 'min', label: '最小値 (min)', labelEn: 'min', type: 'number', min: -180, max: 180, step: 1 },
       { key: 'max', label: '最大値 (max)', labelEn: 'max', type: 'number', min: -180, max: 180, step: 1 },
@@ -667,12 +733,12 @@ export const CHIP_DEFINITIONS: Record<ChipType, ChipDefinition> = {
     shortLabel: 'if 変数?',
     shortLabelEn: 'if a ? val:',
     description:
-      '変数（a または b）の値を比較し、条件が成り立てば「T:True」、成り立たなければ「F:False」へ進みます。\n・「以上 (>=) / 以下 (<=) / 等しい (==)」：タイルの通過回数や繰り返し回数の判定に使います。\n・「剰余0 (% val == 0)」：変数が指定値で割り切れるときだけ True になるため、「20 Tick ごとに 1回だけ急旋回する」といった周期処理を作れます。',
+      '変数（a〜e、CPUサイズに応じて 2〜5 個）の値を比較し、条件が成り立てば「T:True」、成り立たなければ「F:False」へ進みます。\n・「以上 (>=) / 以下 (<=) / 等しい (==)」：タイルの通過回数や繰り返し回数の判定に使います。\n・「剰余0 (% val == 0)」：変数が指定値で割り切れるときだけ True になるため、「20 Tick ごとに 1回だけ急旋回する」といった周期処理を作れます。',
     pythonSyntax: 'if a >= 60:',
     conceptTag: '比較演算子と剰余演算子 (==, >=, <=, %)',
     signatureInfo: '式: var (>= | <= | == | %) val → 戻り値: bool',
     learningTip:
-      '変数 a・b の値を比較します。== は等しい、>= は以上、<= は以下を表します。\n「剰余0」を選ぶと a % 20 == 0 という式になります。% は割り算の余りを求める演算子で、「a を 20 で割った余りが 0（＝20の倍数のとき）」という意味になります。',
+      '変数（a〜e）の値を定数と比較します。== は等しい、>= は以上、<= は以下を表します。\n「剰余0」を選ぶと a % 20 == 0 という式になります。% は割り算の余りを求める演算子で、「a を 20 で割った余りが 0（＝20の倍数のとき）」という意味になります。',
     isCondition: true,
     defaultParams: { reg: 'A', op: 'gte', value: 60 },
     paramSchema: [
@@ -681,10 +747,7 @@ export const CHIP_DEFINITIONS: Record<ChipType, ChipDefinition> = {
         label: '変数名',
         labelEn: 'var',
         type: 'select',
-        options: [
-          { value: 'A', label: '変数 a', labelEn: 'a' },
-          { value: 'B', label: '変数 b', labelEn: 'b' },
-        ],
+        options: REGISTER_OPTIONS,
       },
       {
         key: 'op',
@@ -699,6 +762,53 @@ export const CHIP_DEFINITIONS: Record<ChipType, ChipDefinition> = {
         ],
       },
       { key: 'value', label: '比較値', labelEn: 'value', type: 'number', min: -999, max: 999, step: 1 },
+    ],
+  },
+  cond_var_cmp: {
+    type: 'cond_var_cmp',
+    category: 'condition',
+    name: 'if 変数どうし比較:',
+    nameEn: 'if var1 <op> var2:',
+    shortLabel: 'if 変数比較',
+    shortLabelEn: 'if a ? b:',
+    description:
+      '2つの変数（a〜e、CPUサイズに応じて 2〜5 個）の値を直接比較し、条件が成り立てば「T:True」、成り立たなければ「F:False」へ進みます。\n「変数代入」で前回の距離や体力を別の変数に記憶しておき、今回の値と比較することで「敵が接近中か」「ダメージを受けたか」を自力で検出できます。',
+    pythonSyntax: 'if a < b:',
+    conceptTag: '2変数の比較演算子 (<, <=, >, >=, ==, !=)',
+    signatureInfo: '式: var1 (< | <= | > | >= | == | !=) var2 → 戻り値: bool',
+    learningTip:
+      '左辺と右辺の2つの変数を比較します（例：a < b）。\n前 Tick に退避した変数 b と現在の変数 a を比べることで、値の増減や変化の向きを判定する状態比較ロジックが書けます。',
+    isCondition: true,
+    defaultParams: { left: 'A', op: 'lt', right: 'B' },
+    paramSchema: [
+      {
+        key: 'left',
+        label: '左辺の変数',
+        labelEn: 'left_var',
+        type: 'select',
+        options: REGISTER_OPTIONS,
+      },
+      {
+        key: 'op',
+        label: '比較演算子',
+        labelEn: 'op',
+        type: 'select',
+        options: [
+          { value: 'lt', label: 'より小さい (<)', labelEn: '<' },
+          { value: 'lte', label: '以下 (<=)', labelEn: '<=' },
+          { value: 'gt', label: 'より大きい (>)', labelEn: '>' },
+          { value: 'gte', label: '以上 (>=)', labelEn: '>=' },
+          { value: 'eq', label: '等しい (==)', labelEn: '==' },
+          { value: 'neq', label: '等しくない (!=)', labelEn: '!=' },
+        ],
+      },
+      {
+        key: 'right',
+        label: '右辺の変数',
+        labelEn: 'right_var',
+        type: 'select',
+        options: REGISTER_OPTIONS,
+      },
     ],
   },
   cond_incoming_shell: {
@@ -775,6 +885,257 @@ export const CHIP_DEFINITIONS: Record<ChipType, ChipDefinition> = {
           { value: 1, label: '1: 攻撃 (ATTACK)', labelEn: '1  # ATTACK' },
           { value: 2, label: '2: 回避 (EVADE)', labelEn: '2  # EVADE' },
         ],
+      },
+    ],
+  },
+  cond_line_of_sight: {
+    type: 'cond_line_of_sight',
+    category: 'condition',
+    name: 'if 射線クリア:',
+    nameEn: 'if has_los():',
+    shortLabel: 'if 射線可',
+    shortLabelEn: 'if has_los:',
+    description:
+      'レーダーで捉えている敵（記憶位置を含む）までの直線上に、壁・障害物がないか判定し、射線が通っていれば「T:True」、遮られていれば「F:False」へ進みます（敵未検知時は False）。\n「味方も遮蔽物とみなす」を ON にすると、チーム戦で味方戦車が射線上にいるときも False になります。壁越しの無駄撃ち防止や回り込み機動の判断に最適です。',
+    pythonSyntax: 'if has_los():',
+    conceptTag: '射線判定関数 (has_los / bool)',
+    signatureInfo: '引数: check_ally?: bool → 戻り値: bool (True / False)',
+    learningTip:
+      'has_los() は自機と敵の間に障害物（壁）がないかを調べて True / False を返す関数です。\nif enemy_in_sector(...) の内側にネストして「照準が合っていて、かつ射線も通っているときだけ撃つ（論理積相当）」といった安全な射撃ゲートを組めます。',
+    isCondition: true,
+    defaultParams: { checkAlly: 0 },
+    paramSchema: [
+      {
+        key: 'checkAlly',
+        label: '味方も遮蔽物とみなす',
+        labelEn: 'block by ally',
+        type: 'boolean',
+      },
+    ],
+  },
+  cond_speed: {
+    type: 'cond_speed',
+    category: 'condition',
+    name: 'if 自機速度 (speed_pct):',
+    nameEn: 'if speed_pct <= N:',
+    shortLabel: 'if 速度%',
+    shortLabelEn: 'if spd%:',
+    description:
+      '自機の現在の実移動速度を「シャシー最高速度に対する割合（0〜100%）」で比較し、条件を満たせば「T:True」、そうでなければ「F:False」へ進みます。\n前進命令を出しているのに速度割合が 20% 以下のときは壁や他戦車に引っかかっている（スタック状態）と判断でき、後退や旋回で脱出するフィードバック制御が組めます。',
+    pythonSyntax: 'if speed_pct <= 20:',
+    conceptTag: '速度割合の比較判定 (<=, >=)',
+    signatureInfo: '変数: speed_pct: int (0〜100%) → 戻り値: bool',
+    learningTip:
+      '実測速度の割合 speed_pct（0〜100）を比較演算子 <= または >= で判定します。\n「動かしたい命令値」だけでなく「実際に動けている実測値」を見て次の行動を切り替えることは、ロボット制御（フィードバック制御）の基本です。',
+    isCondition: true,
+    defaultParams: { op: 'lte', percent: 20 },
+    paramSchema: [
+      {
+        key: 'op',
+        label: '比較演算子',
+        labelEn: 'op',
+        type: 'select',
+        options: [
+          { value: 'lte', label: '以下 (<= 低速・スタック)', labelEn: '<=' },
+          { value: 'gte', label: '以上 (>= 高速)', labelEn: '>=' },
+        ],
+      },
+      {
+        key: 'percent',
+        label: '速度割合閾値',
+        labelEn: 'threshold_pct',
+        type: 'number',
+        min: 0,
+        max: 100,
+        step: 5,
+        unit: '%',
+      },
+    ],
+  },
+  cond_enemy_hp: {
+    type: 'cond_enemy_hp',
+    category: 'condition',
+    name: 'if 敵HP (enemy_hp_pct):',
+    nameEn: 'if enemy_hp_pct <= N:',
+    shortLabel: 'if 敵HP%',
+    shortLabelEn: 'if e_hp%:',
+    description:
+      'レーダーで捉えている敵の残り HP 割合（最大 HP に対する %）を指定値と比較し、条件を満たせば「T:True」、そうでなければ「F:False」へ進みます（敵未検知時は False）。\n敵の HP が減ったら高威力砲やミサイルで一気に仕留めにいく追撃戦術などに使えます。',
+    pythonSyntax: 'if enemy_hp_pct <= 40:',
+    conceptTag: '敵HP割合の比較判定 (<=, >=)',
+    signatureInfo: '変数: enemy_hp_pct: int (0〜100%) → 戻り値: bool',
+    learningTip:
+      '捕捉中の敵の HP 割合を表す変数 enemy_hp_pct（0〜100）を <= や >= で比較します。\n自分の体力（hp_percent）と敵の体力（enemy_hp_pct）を見比べて攻め時・引き時を決める条件分岐を作れます。',
+    isCondition: true,
+    defaultParams: { op: 'lte', percent: 40 },
+    paramSchema: [
+      {
+        key: 'op',
+        label: '比較演算子',
+        labelEn: 'op',
+        type: 'select',
+        options: [
+          { value: 'lte', label: '以下 (<= 消耗・瀕死)', labelEn: '<=' },
+          { value: 'gte', label: '以上 (>= 健在)', labelEn: '>=' },
+        ],
+      },
+      {
+        key: 'percent',
+        label: '敵HP閾値',
+        labelEn: 'threshold_pct',
+        type: 'number',
+        min: 5,
+        max: 100,
+        step: 5,
+        unit: '%',
+      },
+    ],
+  },
+  cond_enemy_facing: {
+    type: 'cond_enemy_facing',
+    category: 'condition',
+    name: 'if 敵の向き (enemy_facing):',
+    nameEn: 'if enemy_facing():',
+    shortLabel: 'if 敵向き',
+    shortLabelEn: 'if e_face:',
+    description:
+      '捕捉中の敵戦車が自機に対してどの面を向けているか（正面 / 側面 / 背面）を判定し、一致すれば「T:True」、異なれば「F:False」へ進みます（敵未検知時は False）。\n敵の「背面 (1.25x ダメージ)」が取れているときだけ遅強 (`heavy`) で大ダメージを狙い、「正面 (0.8x)」を向けられているときは回り込む戦術が組めます。',
+    pythonSyntax: 'if enemy_facing("rear"):',
+    conceptTag: '文字列引数による方向別装甲判定',
+    signatureInfo: '引数: zone: "front" | "side" | "rear" → 戻り値: bool',
+    learningTip:
+      'enemy_facing("rear") のように文字列で "front"（正面）・"side"（側面）・"rear"（背面）を指定して、敵の車体のどの向きを狙える位置にいるかを True / False で判定します。',
+    isCondition: true,
+    defaultParams: { zone: 'rear' },
+    paramSchema: [
+      {
+        key: 'zone',
+        label: '敵がこちらへ向けている面',
+        labelEn: 'zone',
+        type: 'select',
+        options: [
+          { value: 'front', label: '正面 (装甲0.8x / 敵がこちら向き)', labelEn: '"front"' },
+          { value: 'side', label: '側面 (装甲1.0x / 横向き)', labelEn: '"side"' },
+          { value: 'rear', label: '背面 (装甲1.25x / 背中向き)', labelEn: '"rear"' },
+        ],
+      },
+    ],
+  },
+  cond_enemy_speed: {
+    type: 'cond_enemy_speed',
+    category: 'condition',
+    name: 'if 敵速度 (enemy_speed):',
+    nameEn: 'if enemy_speed <= N:',
+    shortLabel: 'if 敵速度',
+    shortLabelEn: 'if e_spd:',
+    description:
+      'レーダーで捉えている敵の現在の移動速度（px/tick）を指定値と比較し、条件を満たせば「T:True」、そうでなければ「F:False」へ進みます（敵未検知時は False）。\n静止中や低速の敵（enemy_speed <= 1.0）には遅強 (`heavy`) で高ダメージを狙い、高速移動中の敵には速弱 (`fast`) で弾速を優先して当てる、といった射撃判断に活用できます。',
+    pythonSyntax: 'if enemy_speed <= 1.0:',
+    conceptTag: '敵移動速度の比較判定 (<=, >=)',
+    signatureInfo: '変数: enemy_speed: float (px/tick) → 戻り値: bool',
+    learningTip:
+      '捕捉中の敵の移動速度 enemy_speed（1 Tick あたりの移動量 px/tick、小数値）を比較演算子 <= または >= で判定します。\n相手の速さに応じて主砲の威力モード（"heavy" / "fast"）や偏差射撃を使い分ける戦術が組めます。',
+    isCondition: true,
+    defaultParams: { op: 'lte', speed: 1.0 },
+    paramSchema: [
+      {
+        key: 'op',
+        label: '比較演算子',
+        labelEn: 'op',
+        type: 'select',
+        options: [
+          { value: 'lte', label: '以下 (<= 静止・低速)', labelEn: '<=' },
+          { value: 'gte', label: '以上 (>= 高速移動)', labelEn: '>=' },
+        ],
+      },
+      {
+        key: 'speed',
+        label: '速度閾値',
+        labelEn: 'speed_px_t',
+        type: 'number',
+        min: 0,
+        max: 10,
+        step: 0.5,
+        unit: 'px/t',
+      },
+    ],
+  },
+  cond_time_left: {
+    type: 'cond_time_left',
+    category: 'condition',
+    name: 'if 残り時間 (time_left):',
+    nameEn: 'if time_left <= N:',
+    shortLabel: 'if 残時間',
+    shortLabelEn: 'if time:',
+    description:
+      '試合の残り時間（秒）を指定秒数と比較し、条件を満たせば「T:True」、そうでなければ「F:False」へ進みます。\n残り 30 秒を切った終盤にリスクを取って突撃したり、優勢時に逃げ切りモードへ切り替えたりする時間戦略に使えます。',
+    pythonSyntax: 'if time_left <= 30:',
+    conceptTag: '試合残り時間の比較判定 (<=, >=)',
+    signatureInfo: '変数: time_left: float (残り秒数) → 戻り値: bool',
+    learningTip:
+      '残り秒数を表す変数 time_left と指定秒数を <= または >= で比較します。\n状態管理（mode）と組み合わせることで、序盤・中盤・終盤で戦術を自動で切り替える AI が作れます。',
+    isCondition: true,
+    defaultParams: { op: 'lte', seconds: 30 },
+    paramSchema: [
+      {
+        key: 'op',
+        label: '比較演算子',
+        labelEn: 'op',
+        type: 'select',
+        options: [
+          { value: 'lte', label: '以下 (<= 終盤)', labelEn: '<=' },
+          { value: 'gte', label: '以上 (>= 余裕あり)', labelEn: '>=' },
+        ],
+      },
+      {
+        key: 'seconds',
+        label: '残り秒数',
+        labelEn: 'seconds',
+        type: 'number',
+        min: 0,
+        max: 300,
+        step: 5,
+        unit: '秒',
+      },
+    ],
+  },
+  cond_sp_ammo: {
+    type: 'cond_sp_ammo',
+    category: 'condition',
+    name: 'if SP残弾 (sp_ammo):',
+    nameEn: 'if sp_ammo >= N:',
+    shortLabel: 'if SP残弾',
+    shortLabelEn: 'if sp_ammo:',
+    description:
+      'Special 兵装の残り使用回数（sp_ammo）を指定値と比較し、条件を満たせば「T:True」、そうでなければ「F:False」へ進みます。\n最後の 1発をピンチまで温存したり、使い切った（sp_ammo == 0）後に戦い方を切り替えたりするリソース管理に使えます。',
+    pythonSyntax: 'if sp_ammo >= 1:',
+    conceptTag: '残弾数の比較演算子 (>=, <=, ==)',
+    signatureInfo: '変数: sp_ammo: int (残弾数) → 戻り値: bool',
+    learningTip:
+      'Special 兵装の残弾数を表す変数 sp_ammo と数値を >= / <= / == で比較します。\nクールダウン（sp_cooldown == 0）だけでなく残弾数に応じた分岐を組むことで、有限リソースを計画的に使うロジックが書けます。',
+    isCondition: true,
+    defaultParams: { op: 'gte', ammo: 1 },
+    paramSchema: [
+      {
+        key: 'op',
+        label: '比較演算子',
+        labelEn: 'op',
+        type: 'select',
+        options: [
+          { value: 'gte', label: '以上 (>= 残あり)', labelEn: '>=' },
+          { value: 'lte', label: '以下 (<= 残少)', labelEn: '<=' },
+          { value: 'eq', label: '等しい (==)', labelEn: '==' },
+        ],
+      },
+      {
+        key: 'ammo',
+        label: '残弾数',
+        labelEn: 'ammo',
+        type: 'number',
+        min: 0,
+        max: 10,
+        step: 1,
+        unit: '発',
       },
     ],
   },
@@ -915,7 +1276,7 @@ export const CHIP_DEFINITIONS: Record<ChipType, ChipDefinition> = {
     shortLabel: 'turn_body()',
     shortLabelEn: 'turn_body()',
     description:
-      '車体の向きを変えます。用途に合わせて以下の制御方式を選べます。\n・座標モード自動 / 相対角度 / 絶対方位：現在の向きからの回転量（右+ / 左-）や、北=0°のコンパス方位を指定します。\n・壁回避方向へ：進行方向側の壁・障害物を避ける向きへ自動で曲がります。\n・砲塔 / 敵 / 被弾方向基準：砲塔向き・捕捉中の敵・直近の被弾方向を基準（0°で正面）に車体を向けます。\n・「完了まで待機 (wait)」ON：移動を一時停止して目標角度に向き終えてから次へ進みます（OFF なら走りながら即座に次へ進みます）。',
+      '車体の向きを変えます。用途に合わせて以下の制御方式を選べます。\n・座標モード自動 / 相対角度 / 絶対方位：現在の向きからの回転量（右+ / 左-）や、北=0°のコンパス方位を指定します。\n・壁回避方向へ：進行方向側の壁・障害物を避ける向きへ自動で曲がります。\n・砲塔 / 敵 / 被弾 / 戦場中央基準：砲塔向き・捕捉中の敵・直近の被弾方向・アリーナ中央（0°で中央向き、+90°で中央周回）を基準に車体を向けます。\n・「完了まで待機 (wait)」ON：移動を一時停止して目標角度に向き終えてから次へ進みます（OFF なら走りながら即座に次へ進みます）。',
     pythonSyntax: 'turn_body(mode="auto", angle=4)',
     conceptTag: 'モード文字列と角度・待機フラグ',
     signatureInfo: '引数: mode: str, angle: float, wait?: bool → 戻り値: None',
@@ -937,6 +1298,9 @@ export const CHIP_DEFINITIONS: Record<ChipType, ChipDefinition> = {
           { value: 'turret_rel', label: '砲塔方向基準 (0°で砲塔向き)', labelEn: '"turret_rel"' },
           { value: 'enemy_rel', label: '敵方向基準 (+90°で側面旋回)', labelEn: '"enemy_rel"' },
           { value: 'last_hit', label: '被弾方向基準 (0°で被弾向き)', labelEn: '"last_hit"' },
+          { value: 'center', label: '戦場中央基準 (0°で中央向き)', labelEn: '"center"' },
+          { value: 'team_enemy', label: '味方共有の敵方向基準 (データリンク)', labelEn: '"team_enemy"' },
+          { value: 'team_hit', label: '被弾味方方向基準 (データリンク)', labelEn: '"team_hit"' },
         ],
       },
       {
@@ -1072,6 +1436,8 @@ export const CHIP_DEFINITIONS: Record<ChipType, ChipDefinition> = {
           { value: 'auto', label: '座標モード自動', labelEn: '"auto"' },
           { value: 'delta', label: '連続回転 (右+/左-)', labelEn: '"delta"' },
           { value: 'heading', label: '絶対方位 (北=0°)', labelEn: '"heading"' },
+          { value: 'team_enemy', label: '味方共有の敵方向へ向く (データリンク)', labelEn: '"team_enemy"' },
+          { value: 'team_hit', label: '被弾味方方向へ向く (データリンク)', labelEn: '"team_hit"' },
         ],
       },
       {

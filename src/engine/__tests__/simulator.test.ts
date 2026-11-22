@@ -2,7 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { transpileProgramToLines } from '../../components/GridEditor';
 import { CHIP_DEFINITIONS } from '../../data/chips';
 import { LEARNING_MISSIONS, resolveMissionVariant } from '../../data/learningMissions';
-import { CHASSIS_SPECS, computeShellMetrics, CPU_SPECS, cpuIdForGridSize, MAIN_GUN_SPECS, RADAR_SPECS, SUB_WEAPON_SPECS } from '../../data/parts';
+import {
+  CHASSIS_SPECS,
+  computeShellMetrics,
+  CPU_SPECS,
+  cpuIdForGridSize,
+  getAllowedRegistersForGridSize,
+  MAIN_GUN_SPECS,
+  RADAR_SPECS,
+  SUB_WEAPON_SPECS,
+} from '../../data/parts';
 import {
   buildProgram,
   DEFAULT_PLAYER_BLUEPRINT,
@@ -64,6 +73,7 @@ import {
   angleToVector,
   calculateLeadAngle,
   circleIntersectsRect,
+  deriveTankRngSeed,
   normalizeAngle180,
   vectorToAngle,
 } from '../math';
@@ -1623,8 +1633,8 @@ describe('Team Battle Mode & Stage 15 Multi-Enemy Finale', () => {
     expect(battle.status).toBe('running');
   });
 
-  it('validates all 30 preset enemies (4x4 / 6x6 / 8x8 / 12x12) including normalization and Python round-trip', () => {
-    expect(PRESET_ENEMIES.length).toBe(30);
+  it('validates all 34 preset enemies (4x4 / 6x6 / 8x8 / 12x12) including normalization and Python round-trip', () => {
+    expect(PRESET_ENEMIES.length).toBe(34);
     for (const enemyBp of PRESET_ENEMIES) {
       const size = enemyBp.program.gridSize;
       const fit = validateGridBlockFit(enemyBp.program.cells, size);
@@ -2468,7 +2478,8 @@ describe('Learning Mode Lesson 3 missions (3-1 to 3-6)', () => {
   function runLearningMissionSimulation(
     mission: (typeof LEARNING_MISSIONS)[number],
     bp: TankBlueprint,
-    variantIndex = 0
+    variantIndex = 0,
+    matchSeed?: number
   ) {
     const resolved = resolveMissionVariant(mission, variantIndex);
     let state = createBattleState({
@@ -2482,6 +2493,7 @@ describe('Learning Mode Lesson 3 missions (3-1 to 3-6)', () => {
       maxTicks: mission.maxTicks,
       playerSpawn: resolved.playerSpawn,
       enemySpawns: resolved.enemySpawns,
+      ...(matchSeed !== undefined ? { matchSeed } : {}),
     });
     for (let i = 0; i < mission.maxTicks && state.status !== 'finished'; i += 1) {
       state = stepBattleTick(state);
@@ -2590,29 +2602,21 @@ describe('Learning Mode Lesson 3 missions (3-1 to 3-6)', () => {
   it('clears 3-5 cleanly via both random.randint(0, 1) left (0) and right (1) detour branches', () => {
     const m35 = l3Missions.find((m) => m.missionCode === '3-5')!;
 
-    const spyLeft = vi.spyOn(Math, 'random').mockReturnValue(0.05);
-    try {
-      const leftState = runLearningMissionSimulation(m35, m35.playerStarter, 0);
-      expect(leftState.status).toBe('finished');
-      expect(leftState.winType).toBe('mission');
-      const pLeft = leftState.tanks.find((t) => t.team === 'player')!;
-      expect(pLeft.stats.wallHits).toBe(0);
-      expect(pLeft.x).toBeLessThan(340);
-    } finally {
-      spyLeft.mockRestore();
-    }
+    // matchSeed 4 yields first mulberry32 roll < 0.5 -> randint(0, 1) === 0 (left detour)
+    const leftState = runLearningMissionSimulation(m35, m35.playerStarter, 0, 4);
+    expect(leftState.status).toBe('finished');
+    expect(leftState.winType).toBe('mission');
+    const pLeft = leftState.tanks.find((t) => t.team === 'player')!;
+    expect(pLeft.stats.wallHits).toBe(0);
+    expect(pLeft.x).toBeLessThan(340);
 
-    const spyRight = vi.spyOn(Math, 'random').mockReturnValue(0.95);
-    try {
-      const rightState = runLearningMissionSimulation(m35, m35.playerStarter, 0);
-      expect(rightState.status).toBe('finished');
-      expect(rightState.winType).toBe('mission');
-      const pRight = rightState.tanks.find((t) => t.team === 'player')!;
-      expect(pRight.stats.wallHits).toBe(0);
-      expect(pRight.x).toBeGreaterThan(460);
-    } finally {
-      spyRight.mockRestore();
-    }
+    // matchSeed 1 yields first mulberry32 roll >= 0.5 -> randint(0, 1) === 1 (right detour)
+    const rightState = runLearningMissionSimulation(m35, m35.playerStarter, 0, 1);
+    expect(rightState.status).toBe('finished');
+    expect(rightState.winType).toBe('mission');
+    const pRight = rightState.tanks.find((t) => t.team === 'player')!;
+    expect(pRight.stats.wallHits).toBe(0);
+    expect(pRight.x).toBeGreaterThan(460);
   });
 });
 
@@ -3089,13 +3093,13 @@ describe('Learning Mode Lesson 4 missions (4-1 to 4-6) & full 24-mission curricu
   });
 
   it('tracks semantic gameVersion across Python, gatekeeper, share codes, and environment dumps', () => {
-    expect(CURRENT_GAME_VERSION).toBe('1.8.2');
-    expect(compareSemver('1.9.0', '1.8.2')).toBe(1);
-    expect(compareSemver('1.8.2', '1.8.2')).toBe(0);
-    expect(compareSemver('1.8.1', '1.8.2')).toBe(-1);
-    expect(isNewerGameVersion('1.9.0', '1.8.2')).toBe(true);
-    expect(isNewerGameVersion('1.8.2', '1.8.2')).toBe(false);
-    expect(isNewerGameVersion('1.5.19', '1.8.2')).toBe(false);
+    expect(CURRENT_GAME_VERSION).toBe('1.9.5');
+    expect(compareSemver('1.9.6', '1.9.5')).toBe(1);
+    expect(compareSemver('1.9.5', '1.9.5')).toBe(0);
+    expect(compareSemver('1.9.4', '1.9.5')).toBe(-1);
+    expect(isNewerGameVersion('1.9.6', '1.9.5')).toBe(true);
+    expect(isNewerGameVersion('1.9.5', '1.9.5')).toBe(false);
+    expect(isNewerGameVersion('1.5.19', '1.9.5')).toBe(false);
 
     // Future game_version in Python source produces a clear compatibility warning
     const futurePy = [
@@ -5848,6 +5852,1017 @@ describe('Battlefield framework, weapon ban, regulations & tournament/league run
     expect(uniqueCoordKeys.size).toBeGreaterThanOrEqual(2);
   });
 });
+
+describe('New condition chips & deterministic matchSeed PRNG', () => {
+  it('evaluates cond_line_of_sight, cond_speed, cond_enemy_hp, cond_enemy_facing, cond_time_left, cond_sp_ammo and round-trips Python', () => {
+    expect(CHIP_DEFINITIONS.cond_floor_tile.learningOnly).toBe(true);
+    for (const key of [
+      'cond_line_of_sight',
+      'cond_speed',
+      'cond_enemy_hp',
+      'cond_enemy_facing',
+      'cond_time_left',
+      'cond_sp_ammo',
+    ] as const) {
+      expect(CHIP_DEFINITIONS[key].learningOnly).toBeUndefined();
+    }
+
+    // 1. cond_line_of_sight: clear vs wall obstacle vs ally blocking
+    const makeLosBp = (checkAlly: 0 | 1): TankBlueprint => ({
+      ...DEFAULT_PLAYER_BLUEPRINT,
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'mini_4x4' },
+      program: buildProgram(4, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        {
+          x: 1,
+          y: 0,
+          type: 'cond_line_of_sight',
+          params: { checkAlly },
+          yes: { x: 2, y: 0 },
+          no: null,
+        },
+        { x: 2, y: 0, type: 'act_fire', params: { power: 'normal' }, next: null },
+      ]),
+    });
+
+    const stLosClear = createBattleState({
+      player: makeLosBp(0),
+      enemy: ENEMY_DUMMY,
+      playerSpawn: { x: 200, y: 400, bodyAngle: 90, turretAngle: 90, radarAngle: 90 },
+      enemySpawn: { x: 600, y: 400, bodyAngle: 270, turretAngle: 270, radarAngle: 270 },
+    });
+    stLosClear.tanks[0].detectedEnemy = {
+      id: stLosClear.tanks[1].id,
+      x: 600,
+      y: 400,
+      vx: 0,
+      vy: 0,
+      speed: 0,
+      heading: 270,
+      distance: 400,
+      bearingFromBody: 0,
+      bearingFromTurret: 0,
+      absoluteBearing: 90,
+      hp: stLosClear.tanks[1].hp,
+      maxHp: stLosClear.tanks[1].maxHp,
+      lastSeenTick: 1,
+    };
+    expect(
+      runTankChipProgram(stLosClear.tanks[0], 1, stLosClear.arena, stLosClear.projectiles, stLosClear.tanks)
+        .commands.firePower
+    ).toBe(1.8);
+
+    // Wall obstacle between (200,400) and (600,400) blocks LoS
+    stLosClear.arena.obstacles.push({ id: 'wall_mid', x: 380, y: 340, width: 40, height: 120 });
+    expect(
+      runTankChipProgram(stLosClear.tanks[0], 1, stLosClear.arena, stLosClear.projectiles, stLosClear.tanks)
+        .commands.firePower
+    ).toBeNull();
+
+    // Ally tank in line of sight blocks only when checkAlly = 1
+    const makeTeamLosState = (checkAlly: 0 | 1) => {
+      const st = createBattleState({
+        player: makeLosBp(checkAlly),
+        enemies: [ENEMY_DUMMY, ENEMY_DUMMY],
+        playerSpawn: { x: 200, y: 400, bodyAngle: 90, turretAngle: 90, radarAngle: 90 },
+        enemySpawns: [
+          { x: 400, y: 400, bodyAngle: 90, turretAngle: 90, radarAngle: 90 }, // ally
+          { x: 650, y: 400, bodyAngle: 270, turretAngle: 270, radarAngle: 270 }, // actual enemy
+        ],
+        teamBattle: true,
+      });
+      st.tanks[1].team = 'player'; // make slot 1 an ally of player
+      st.tanks[0].detectedEnemy = {
+        id: st.tanks[2].id,
+        x: 650,
+        y: 400,
+        vx: 0,
+        vy: 0,
+        speed: 0,
+        heading: 270,
+        distance: 450,
+        bearingFromBody: 0,
+        bearingFromTurret: 0,
+        absoluteBearing: 90,
+        hp: st.tanks[2].hp,
+        maxHp: st.tanks[2].maxHp,
+        lastSeenTick: 1,
+      };
+      return st;
+    };
+    const stAllyIgnore = makeTeamLosState(0);
+    expect(
+      runTankChipProgram(stAllyIgnore.tanks[0], 1, stAllyIgnore.arena, stAllyIgnore.projectiles, stAllyIgnore.tanks)
+        .commands.firePower
+    ).toBe(1.8);
+    const stAllyBlock = makeTeamLosState(1);
+    expect(
+      runTankChipProgram(stAllyBlock.tanks[0], 1, stAllyBlock.arena, stAllyBlock.projectiles, stAllyBlock.tanks)
+        .commands.firePower
+    ).toBeNull();
+
+    // 2. cond_speed: normalized against chassis maxSpeed
+    const speedBp: TankBlueprint = {
+      ...DEFAULT_PLAYER_BLUEPRINT,
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, chassis: 'light', cpu: 'mini_4x4' },
+      program: buildProgram(4, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        {
+          x: 1,
+          y: 0,
+          type: 'cond_speed',
+          params: { op: 'lte', percent: 20 },
+          yes: { x: 2, y: 0 },
+          no: { x: 1, y: 1 },
+        },
+        { x: 2, y: 0, type: 'mode_set', params: { mode: 2 }, next: null },
+        { x: 1, y: 1, type: 'mode_set', params: { mode: 1 }, next: null },
+      ]),
+    };
+    const stSpeed = createBattleState({ player: speedBp, enemy: ENEMY_DUMMY });
+    runTankChipProgram(stSpeed.tanks[0], 1, stSpeed.arena, stSpeed.projectiles, stSpeed.tanks);
+    expect(stSpeed.tanks[0].mode).toBe(2); // stopped -> 0% <= 20%
+    stSpeed.tanks[0].vx = CHASSIS_SPECS.light.maxSpeed * 0.8;
+    runTankChipProgram(stSpeed.tanks[0], 2, stSpeed.arena, stSpeed.projectiles, stSpeed.tanks);
+    expect(stSpeed.tanks[0].mode).toBe(1); // 80% > 20%
+
+    // 3. cond_enemy_hp: uses radar-populated maxHp
+    const enemyHpBp: TankBlueprint = {
+      ...DEFAULT_PLAYER_BLUEPRINT,
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'mini_4x4' },
+      program: buildProgram(4, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        {
+          x: 1,
+          y: 0,
+          type: 'cond_enemy_hp',
+          params: { op: 'lte', percent: 40 },
+          yes: { x: 2, y: 0 },
+          no: { x: 1, y: 1 },
+        },
+        { x: 2, y: 0, type: 'mode_set', params: { mode: 1 }, next: null },
+        { x: 1, y: 1, type: 'mode_set', params: { mode: 0 }, next: null },
+      ]),
+    };
+    const stEhp = createBattleState({
+      player: enemyHpBp,
+      enemy: ENEMY_DUMMY,
+      playerSpawn: { x: 200, y: 400, bodyAngle: 90, turretAngle: 90, radarAngle: 90 },
+      enemySpawn: { x: 500, y: 400, bodyAngle: 270, turretAngle: 270, radarAngle: 270 },
+    });
+    stepBattleTick(stEhp); // Radar scan populates detectedEnemy with maxHp
+    expect(stEhp.tanks[0].detectedEnemy?.maxHp).toBe(stEhp.tanks[1].maxHp);
+    expect(stEhp.tanks[0].mode).toBe(0); // enemy full HP
+    stEhp.tanks[1].hp = Math.round(stEhp.tanks[1].maxHp * 0.3);
+    stepBattleTick(stEhp);
+    expect(stEhp.tanks[0].mode).toBe(1); // enemy <= 40% HP
+
+    // 4. cond_enemy_facing: matches getDirectionalArmorMultiplier zones
+    const makeFacingBp = (zone: 'front' | 'side' | 'rear'): TankBlueprint => ({
+      ...DEFAULT_PLAYER_BLUEPRINT,
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'mini_4x4' },
+      program: buildProgram(4, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        {
+          x: 1,
+          y: 0,
+          type: 'cond_enemy_facing',
+          params: { zone },
+          yes: { x: 2, y: 0 },
+          no: null,
+        },
+        { x: 2, y: 0, type: 'act_fire', params: { power: 'heavy' }, next: null },
+      ]),
+    });
+    for (const [enemyBodyAngle, expectedZone] of [
+      [270, 'front'],
+      [90, 'rear'],
+      [0, 'side'],
+    ] as const) {
+      const stFace = createBattleState({
+        player: makeFacingBp(expectedZone),
+        enemy: ENEMY_DUMMY,
+        playerSpawn: { x: 200, y: 400, bodyAngle: 90, turretAngle: 90, radarAngle: 90 },
+        enemySpawn: { x: 500, y: 400, bodyAngle: enemyBodyAngle, turretAngle: 0, radarAngle: 0 },
+      });
+      // Incoming shell travels East (proj.angle=90) -> incomingBearing at enemy is 270 (West)
+      expect(getDirectionalArmorMultiplier(enemyBodyAngle, 270).zone).toBe(expectedZone);
+      stepBattleTick(stFace);
+      expect(stFace.tanks[0].stats.shotsFired).toBe(1);
+    }
+
+    // 5. cond_time_left & cond_sp_ammo
+    const timeAmmoBp: TankBlueprint = {
+      ...DEFAULT_PLAYER_BLUEPRINT,
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'mini_4x4', subWeapon: 'missile' },
+      program: buildProgram(4, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        {
+          x: 1,
+          y: 0,
+          type: 'cond_time_left',
+          params: { op: 'lte', seconds: 30 },
+          yes: { x: 2, y: 0 },
+          no: { x: 1, y: 1 },
+        },
+        { x: 2, y: 0, type: 'mode_set', params: { mode: 2 }, next: null },
+        {
+          x: 1,
+          y: 1,
+          type: 'cond_sp_ammo',
+          params: { op: 'gte', ammo: 1 },
+          yes: { x: 2, y: 1 },
+          no: null,
+        },
+        { x: 2, y: 1, type: 'mode_set', params: { mode: 1 }, next: null },
+      ]),
+    };
+    const stTime = createBattleState({ player: timeAmmoBp, enemy: ENEMY_DUMMY, maxTicks: 1200 });
+    runTankChipProgram(stTime.tanks[0], 200, stTime.arena, stTime.projectiles, stTime.tanks); // 50s left
+    expect(stTime.tanks[0].mode).toBe(1); // time > 30s, sp_ammo=4 >= 1
+    stTime.tanks[0].subAmmo = 0;
+    stTime.tanks[0].mode = 0;
+    runTankChipProgram(stTime.tanks[0], 200, stTime.arena, stTime.projectiles, stTime.tanks);
+    expect(stTime.tanks[0].mode).toBe(0); // sp_ammo=0 -> stays 0
+    runTankChipProgram(stTime.tanks[0], 800, stTime.arena, stTime.projectiles, stTime.tanks); // 20s left
+    expect(stTime.tanks[0].mode).toBe(2); // time <= 30s
+
+    // 6. Python transpile & parse round-trip for all 6 new chips
+    const pyRoundTrip = [
+      'def on_tick():',
+      '  if has_los(check_ally=True):',
+      '    if speed_pct <= 20:',
+      '      if enemy_hp_pct <= 40:',
+      '        if enemy_facing("rear"):',
+      '          if time_left <= 30:',
+      '            if sp_ammo >= 1:',
+      '              fire_sp()',
+    ].join('\n');
+    const parsed = parsePythonSourceToProgram(pyRoundTrip, 8, 'relative');
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      const flat = parsed.program.cells.flat().filter((c): c is NonNullable<typeof c> => c !== null);
+      expect(flat.some((c) => c.type === 'cond_line_of_sight' && c.params.checkAlly === 1)).toBe(true);
+      expect(flat.some((c) => c.type === 'cond_speed' && c.params.op === 'lte' && c.params.percent === 20)).toBe(true);
+      expect(flat.some((c) => c.type === 'cond_enemy_hp' && c.params.op === 'lte' && c.params.percent === 40)).toBe(true);
+      expect(flat.some((c) => c.type === 'cond_enemy_facing' && c.params.zone === 'rear')).toBe(true);
+      expect(flat.some((c) => c.type === 'cond_time_left' && c.params.op === 'lte' && c.params.seconds === 30)).toBe(true);
+      expect(flat.some((c) => c.type === 'cond_sp_ammo' && c.params.op === 'gte' && c.params.ammo === 1)).toBe(true);
+
+      const reOut = transpileProgramToLines(parsed.program, 'new_chips', false)
+        .map((l) => l.text)
+        .join('\n');
+      expect(reOut).toContain('if has_los(check_ally=True):');
+      expect(reOut).toContain('if speed_pct <= 20:');
+      expect(reOut).toContain('if enemy_hp_pct <= 40:');
+      expect(reOut).toContain('if enemy_facing("rear"):');
+      expect(reOut).toContain('if time_left <= 30:');
+      expect(reOut).toContain('if sp_ammo >= 1:');
+    }
+  });
+
+  it('produces identical multi-tick simulations for random_op using matchSeed & per-tank rngState', () => {
+    const randTankBp: TankBlueprint = {
+      ...DEFAULT_PLAYER_BLUEPRINT,
+      id: 'rand_walker',
+      name: '乱数機動',
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'mini_4x4' },
+      program: buildProgram(4, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'random_op', params: { reg: 'A', min: -30, max: 30 }, next: { x: 2, y: 0 } },
+        { x: 2, y: 0, type: 'cond_counter', params: { reg: 'A', op: 'gte', value: 0 }, yes: { x: 3, y: 0 }, no: { x: 2, y: 1 } },
+        { x: 3, y: 0, type: 'act_turn_body', params: { mode: 'delta', angle: 10 }, next: { x: 3, y: 1 } },
+        { x: 2, y: 1, type: 'act_turn_body', params: { mode: 'delta', angle: -10 }, next: { x: 1, y: 1 } },
+        { x: 3, y: 1, type: 'act_move', params: { speedPercent: 80, duration: 0 }, next: null },
+        { x: 1, y: 1, type: 'act_move', params: { speedPercent: 80, duration: 0 }, next: null },
+      ]),
+    };
+
+    const runWithSeed = (matchSeed: number) => {
+      const st = createBattleState({
+        player: randTankBp,
+        enemy: randTankBp,
+        arenaSize: 'medium',
+        maxTicks: 200,
+        matchSeed,
+      });
+      const rollsP1: number[] = [];
+      const rollsP2: number[] = [];
+      for (let t = 0; t < 60; t++) {
+        stepBattleTick(st);
+        rollsP1.push(st.tanks[0].counters.A);
+        rollsP2.push(st.tanks[1].counters.A);
+      }
+      return { st, rollsP1, rollsP2 };
+    };
+
+    const runA1 = runWithSeed(8492013);
+    const runA2 = runWithSeed(8492013);
+    const runB = runWithSeed(9991117);
+
+    // Same matchSeed reproduces bit-for-bit identical rolls and tank states across runs
+    expect(runA1.st.matchSeed).toBe(8492013);
+    expect(runA1.rollsP1).toEqual(runA2.rollsP1);
+    expect(runA1.rollsP2).toEqual(runA2.rollsP2);
+    expect(runA1.st.tanks[0].x).toBe(runA2.st.tanks[0].x);
+    expect(runA1.st.tanks[0].y).toBe(runA2.st.tanks[0].y);
+    expect(runA1.st.tanks[0].bodyAngle).toBe(runA2.st.tanks[0].bodyAngle);
+    expect(runA1.st.tanks[0].rngState).toBe(runA2.st.tanks[0].rngState);
+
+    // Different slots within the same match receive distinct RNG streams
+    expect(deriveTankRngSeed(8492013, 0)).not.toBe(deriveTankRngSeed(8492013, 1));
+    expect(runA1.rollsP1).not.toEqual(runA1.rollsP2);
+
+    // Different matchSeed diverges
+    expect(runA1.rollsP1).not.toEqual(runB.rollsP1);
+
+    // Battlefield match state also preserves deterministic seed (including soccer kickoffSeed)
+    const entry1 = createRosterEntryFromBlueprint(randTankBp, 'test');
+    const entry2 = createRosterEntryFromBlueprint(randTankBp, 'test');
+    const parts = [
+      { entry: entry1, teamId: 't_a', teamLabel: 'A', teamColor: '#38bdf8', slotIndex: 0 },
+      { entry: entry2, teamId: 't_b', teamLabel: 'B', teamColor: '#f59e0b', slotIndex: 1 },
+    ];
+    const bfCfg = {
+      ...DEFAULT_BATTLEFIELD_CONFIG,
+      ruleId: 'tank_soccer' as const,
+      obstacleSeed: -1,
+    };
+    const bf1 = createBattlefieldMatchState(parts, bfCfg, 777222);
+    const bf2 = createBattlefieldMatchState(parts, bfCfg, 777222);
+    expect(bf1.matchSeed).toBe(777222);
+    expect(bf1.football?.kickoffSeed).toBe(777222);
+    for (let t = 0; t < 40; t++) {
+      stepBattlefieldTick(bf1, bfCfg);
+      stepBattlefieldTick(bf2, bfCfg);
+    }
+    expect(bf1.tanks.map((t) => [t.x, t.y, t.counters.A, t.rngState])).toEqual(
+      bf2.tanks.map((t) => [t.x, t.y, t.counters.A, t.rngState])
+    );
+  });
+
+  it('supports turn_body(mode="center") and cond_enemy_speed (<= / >=) with Python round-trip', () => {
+    // 1. turn_body(mode="center") from off-center turns toward arena center (550, 430 on medium 1100x860)
+    const centerBp = (angle: number, wait: 0 | 1): TankBlueprint => ({
+      ...DEFAULT_PLAYER_BLUEPRINT,
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'mini_4x4' },
+      program: buildProgram(4, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        {
+          x: 1,
+          y: 0,
+          type: 'act_turn_body',
+          params: { mode: 'center', angle, wait },
+          next: { x: 2, y: 0 },
+        },
+        { x: 2, y: 0, type: 'mode_set', params: { mode: 2 }, next: null },
+      ]),
+    });
+
+    // Medium arena: 1100 x 860 -> center = (550, 430). Tank at (550, 730) facing East (90) -> North to center is 0° -> delta = -90°
+    const stCenter = createBattleState({
+      player: centerBp(0, 0),
+      enemy: ENEMY_DUMMY,
+      arenaSize: 'medium',
+      playerSpawn: { x: 550, y: 730, bodyAngle: 90, turretAngle: 90, radarAngle: 90 },
+    });
+    const resCenter = runTankChipProgram(
+      stCenter.tanks[0],
+      1,
+      stCenter.arena,
+      stCenter.projectiles,
+      stCenter.tanks
+    );
+    expect(resCenter.commands.bodyTurnDelta).toBeCloseTo(-90, 5);
+    expect(stCenter.tanks[0].mode).toBe(2);
+
+    // Angle offset +90° (orbit around center): bearing 0° + 90° = 90° -> already facing East -> delta ≈ 0°
+    const stOrbit = createBattleState({
+      player: centerBp(90, 0),
+      enemy: ENEMY_DUMMY,
+      arenaSize: 'medium',
+      playerSpawn: { x: 550, y: 730, bodyAngle: 90, turretAngle: 90, radarAngle: 90 },
+    });
+    const resOrbit = runTankChipProgram(
+      stOrbit.tanks[0],
+      1,
+      stOrbit.arena,
+      stOrbit.projectiles,
+      stOrbit.tanks
+    );
+    expect(resOrbit.commands.bodyTurnDelta).toBeCloseTo(0, 5);
+
+    // Exact center handles zero-distance vector safely (no NaN)
+    const stAtCenter = createBattleState({
+      player: centerBp(0, 0),
+      enemy: ENEMY_DUMMY,
+      arenaSize: 'medium',
+      playerSpawn: { x: 550, y: 430, bodyAngle: 45, turretAngle: 45, radarAngle: 45 },
+    });
+    const resAtCenter = runTankChipProgram(
+      stAtCenter.tanks[0],
+      1,
+      stAtCenter.arena,
+      stAtCenter.projectiles,
+      stAtCenter.tanks
+    );
+    expect(resAtCenter.commands.bodyTurnDelta).toBe(0);
+    expect(Number.isNaN(resAtCenter.commands.bodyTurnDelta)).toBe(false);
+
+    // Wait=True waits until body aligns toward center before advancing to mode_set(2)
+    const stWaitCenter = createBattleState({
+      player: centerBp(0, 1),
+      enemy: ENEMY_DUMMY,
+      arenaSize: 'medium',
+      playerSpawn: { x: 550, y: 730, bodyAngle: 90, turretAngle: 90, radarAngle: 90 },
+    });
+    for (let t = 0; t < 40; t++) {
+      stepBattleTick(stWaitCenter);
+      if (stWaitCenter.tanks[0].mode === 2) break;
+    }
+    expect(stWaitCenter.tanks[0].mode).toBe(2);
+    expect(Math.abs(normalizeAngle180(stWaitCenter.tanks[0].bodyAngle - 0))).toBeLessThanOrEqual(1);
+
+    // 2. cond_enemy_speed evaluates detected enemy movement speed (px/tick)
+    const enemySpeedBp: TankBlueprint = {
+      ...DEFAULT_PLAYER_BLUEPRINT,
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'mini_4x4' },
+      program: buildProgram(4, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        {
+          x: 1,
+          y: 0,
+          type: 'cond_enemy_speed',
+          params: { op: 'lte', speed: 1.0 },
+          yes: { x: 2, y: 0 },
+          no: { x: 1, y: 1 },
+        },
+        { x: 2, y: 0, type: 'mode_set', params: { mode: 1 }, next: null },
+        {
+          x: 1,
+          y: 1,
+          type: 'cond_enemy_speed',
+          params: { op: 'gte', speed: 2.5 },
+          yes: { x: 2, y: 1 },
+          no: null,
+        },
+        { x: 2, y: 1, type: 'mode_set', params: { mode: 2 }, next: null },
+      ]),
+    };
+
+    const stSpd = createBattleState({ player: enemySpeedBp, enemy: ENEMY_DUMMY });
+    // Undetected -> false for both branches
+    runTankChipProgram(stSpd.tanks[0], 1, stSpd.arena, stSpd.projectiles, stSpd.tanks);
+    expect(stSpd.tanks[0].mode).toBe(0);
+
+    // Slow/stationary enemy (speed 0.8 <= 1.0) -> mode 1
+    stSpd.tanks[0].detectedEnemy = {
+      id: stSpd.tanks[1].id,
+      x: 500,
+      y: 400,
+      vx: 0.8,
+      vy: 0,
+      speed: 0.8,
+      heading: 90,
+      distance: 200,
+      bearingFromBody: 0,
+      bearingFromTurret: 0,
+      absoluteBearing: 90,
+      hp: 100,
+      maxHp: 100,
+      lastSeenTick: 1,
+    };
+    runTankChipProgram(stSpd.tanks[0], 1, stSpd.arena, stSpd.projectiles, stSpd.tanks);
+    expect(stSpd.tanks[0].mode).toBe(1);
+
+    // Fast moving enemy (vx=2.1, vy=2.8 -> hypot 3.5 >= 2.5) -> mode 2
+    stSpd.tanks[0].mode = 0;
+    stSpd.tanks[0].detectedEnemy.vx = 2.1;
+    stSpd.tanks[0].detectedEnemy.vy = 2.8;
+    stSpd.tanks[0].detectedEnemy.speed = 3.5;
+    runTankChipProgram(stSpd.tanks[0], 1, stSpd.arena, stSpd.projectiles, stSpd.tanks);
+    expect(stSpd.tanks[0].mode).toBe(2);
+
+    // 3. Python transpile & parse round-trip
+    const pySource = [
+      'def on_tick():',
+      '  turn_body(mode="center")',
+      '  if enemy_speed <= 1.0:',
+      '    fire_main(power="heavy")',
+      '  else:',
+      '    turn_body(mode="center", angle=90, wait=True)',
+      '  if enemy_speed >= 2.5:',
+      '    fire_main(power="fast")',
+    ].join('\n');
+    const parsed = parsePythonSourceToProgram(pySource, 8, 'relative');
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      const flat = parsed.program.cells.flat().filter((c): c is NonNullable<typeof c> => c !== null);
+      expect(
+        flat.some(
+          (c) =>
+            c.type === 'act_turn_body' &&
+            c.params.mode === 'center' &&
+            c.params.angle === 0 &&
+            c.params.wait === 0
+        )
+      ).toBe(true);
+      expect(
+        flat.some(
+          (c) =>
+            c.type === 'act_turn_body' &&
+            c.params.mode === 'center' &&
+            c.params.angle === 90 &&
+            c.params.wait === 1
+        )
+      ).toBe(true);
+      expect(
+        flat.some(
+          (c) =>
+            c.type === 'cond_enemy_speed' && c.params.op === 'lte' && c.params.speed === 1.0
+        )
+      ).toBe(true);
+      expect(
+        flat.some(
+          (c) =>
+            c.type === 'cond_enemy_speed' && c.params.op === 'gte' && c.params.speed === 2.5
+        )
+      ).toBe(true);
+
+      const reOut = transpileProgramToLines(parsed.program, 'center_speed', false)
+        .map((l) => l.text)
+        .join('\n');
+      expect(reOut).toContain('turn_body(mode="center")');
+      expect(reOut).toContain('turn_body(mode="center", angle=90, wait=True)');
+      expect(reOut).toContain('if enemy_speed <= 1.0:');
+      expect(reOut).toContain('if enemy_speed >= 2.5:');
+    }
+  });
+
+  it('scales registers C/D/E by CPU size, executes var_assign (copy & 8 sensors) and cond_var_cmp, and round-trips Python', () => {
+    // 1. CPU register counts: 4x4=A..B, 6x6=A..C, 8x8=A..D, 12x12=A..E
+    expect(getAllowedRegistersForGridSize(4)).toEqual(['A', 'B']);
+    expect(getAllowedRegistersForGridSize(6)).toEqual(['A', 'B', 'C']);
+    expect(getAllowedRegistersForGridSize(8)).toEqual(['A', 'B', 'C', 'D']);
+    expect(getAllowedRegistersForGridSize(12)).toEqual(['A', 'B', 'C', 'D', 'E']);
+    expect(CPU_SPECS.large_12x12.registers).toEqual(['A', 'B', 'C', 'D', 'E']);
+
+    const makeTierBp = (gridSize: 4 | 6 | 8 | 12): TankBlueprint => ({
+      ...DEFAULT_PLAYER_BLUEPRINT,
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: cpuIdForGridSize(gridSize) },
+      program: buildProgram(gridSize, 'relative', []),
+    });
+    expect(Object.keys(createBattleState({ player: makeTierBp(4), enemy: ENEMY_DUMMY }).tanks[0].counters)).toEqual(['A', 'B']);
+    expect(Object.keys(createBattleState({ player: makeTierBp(6), enemy: ENEMY_DUMMY }).tanks[0].counters)).toEqual(['A', 'B', 'C']);
+    expect(Object.keys(createBattleState({ player: makeTierBp(8), enemy: ENEMY_DUMMY }).tanks[0].counters)).toEqual(['A', 'B', 'C', 'D']);
+    expect(Object.keys(createBattleState({ player: makeTierBp(12), enemy: ENEMY_DUMMY }).tanks[0].counters)).toEqual(['A', 'B', 'C', 'D', 'E']);
+
+    // 2. var_assign copies variables and reads all 8 sensors (plus -1 sentinel when enemy undetected)
+    const sensorBp: TankBlueprint = {
+      ...DEFAULT_PLAYER_BLUEPRINT,
+      assembly: {
+        ...DEFAULT_PLAYER_BLUEPRINT.assembly,
+        chassis: 'standard',
+        subWeapon: 'missile',
+        cpu: 'large_12x12',
+      },
+      program: buildProgram(12, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'var_assign', params: { reg: 'A', src: 'enemy_dist' }, next: { x: 2, y: 0 } },
+        { x: 2, y: 0, type: 'var_assign', params: { reg: 'B', src: 'hp_percent' }, next: { x: 3, y: 0 } },
+        { x: 3, y: 0, type: 'var_assign', params: { reg: 'C', src: 'enemy_hp_pct' }, next: { x: 4, y: 0 } },
+        { x: 4, y: 0, type: 'var_assign', params: { reg: 'D', src: 'speed_pct' }, next: { x: 5, y: 0 } },
+        { x: 5, y: 0, type: 'var_assign', params: { reg: 'E', src: 'enemy_speed' }, next: { x: 5, y: 1 } },
+        { x: 5, y: 1, type: 'var_assign', params: { reg: 'E', src: 'E' }, next: { x: 5, y: 2 } },
+        { x: 5, y: 2, type: 'mode_set', params: { mode: 2 }, next: { x: 5, y: 3 } },
+        { x: 5, y: 3, type: 'var_assign', params: { reg: 'B', src: 'mode' }, next: { x: 5, y: 4 } },
+        { x: 5, y: 4, type: 'var_assign', params: { reg: 'C', src: 'sp_ammo' }, next: { x: 5, y: 5 } },
+        { x: 5, y: 5, type: 'var_assign', params: { reg: 'D', src: 'time_left' }, next: null },
+      ]),
+    };
+
+    const stUndetected = createBattleState({
+      player: sensorBp,
+      enemy: ENEMY_DUMMY,
+      maxTicks: 1200,
+    });
+    runTankChipProgram(stUndetected.tanks[0], 200, stUndetected.arena, stUndetected.projectiles, stUndetected.tanks);
+    expect(stUndetected.tanks[0].counters.A).toBe(-1); // enemy_dist undetected
+    expect(stUndetected.tanks[0].counters.E).toBe(-1); // enemy_speed undetected
+    expect(stUndetected.tanks[0].counters.B).toBe(2); // mode = 2
+    expect(stUndetected.tanks[0].counters.C).toBe(4); // missile sp_ammo = 4
+    expect(stUndetected.tanks[0].counters.D).toBe(50); // (1200 - 200) / 20 = 50s
+
+    // Now test with detected enemy, hp_percent, enemy_hp_pct, speed_pct, enemy_speed, and variable copy
+    const sensorEnemyBp: TankBlueprint = {
+      ...DEFAULT_PLAYER_BLUEPRINT,
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, chassis: 'standard', cpu: 'large_12x12' },
+      program: buildProgram(12, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'var_assign', params: { reg: 'A', src: 'enemy_dist' }, next: { x: 2, y: 0 } },
+        { x: 2, y: 0, type: 'var_assign', params: { reg: 'B', src: 'A' }, next: { x: 3, y: 0 } },
+        { x: 3, y: 0, type: 'var_assign', params: { reg: 'C', src: 'enemy_hp_pct' }, next: { x: 4, y: 0 } },
+        { x: 4, y: 0, type: 'var_assign', params: { reg: 'D', src: 'speed_pct' }, next: { x: 5, y: 0 } },
+        { x: 5, y: 0, type: 'var_assign', params: { reg: 'E', src: 'enemy_speed' }, next: { x: 5, y: 1 } },
+        { x: 5, y: 1, type: 'var_assign', params: { reg: 'A', src: 'hp_percent' }, next: null },
+      ]),
+    };
+    const stDet = createBattleState({
+      player: sensorEnemyBp,
+      enemy: ENEMY_DUMMY,
+      playerSpawn: { x: 200, y: 400, bodyAngle: 90, turretAngle: 90, radarAngle: 90 },
+      enemySpawn: { x: 500, y: 400, bodyAngle: 270, turretAngle: 270, radarAngle: 270 },
+    });
+    const pt = stDet.tanks[0];
+    pt.hp = Math.round(pt.maxHp * 0.5);
+    pt.vx = CHASSIS_SPECS.standard.maxSpeed * 0.5;
+    pt.detectedEnemy = {
+      id: stDet.tanks[1].id,
+      x: 500,
+      y: 400,
+      vx: 2.4,
+      vy: 0,
+      speed: 2.4,
+      heading: 90,
+      distance: 300,
+      bearingFromBody: 0,
+      bearingFromTurret: 0,
+      absoluteBearing: 90,
+      hp: 65,
+      maxHp: 130,
+      lastSeenTick: 1,
+    };
+    runTankChipProgram(pt, 1, stDet.arena, stDet.projectiles, stDet.tanks);
+    expect(pt.counters.B).toBe(300); // copied A (enemy_dist) before A was overwritten by hp_percent
+    expect(pt.counters.A).toBe(50); // hp_percent = 50%
+    expect(pt.counters.C).toBe(50); // enemy_hp_pct = 65/130 = 50%
+    expect(pt.counters.D).toBe(50); // speed_pct = 50%
+    expect(pt.counters.E).toBe(2.4); // enemy_speed = 2.4
+
+    // 3. cond_var_cmp: all 6 operators + delta tracking (b = a; a = enemy_dist; if a < b)
+    for (const [op, lVal, rVal, expected] of [
+      ['lt', 100, 200, true],
+      ['lt', 200, 100, false],
+      ['lte', 200, 200, true],
+      ['gt', 250, 200, true],
+      ['gte', 200, 200, true],
+      ['eq', 42, 42, true],
+      ['neq', 42, 43, true],
+      ['neq', 42, 42, false],
+    ] as const) {
+      const cmpBp: TankBlueprint = {
+        ...DEFAULT_PLAYER_BLUEPRINT,
+        assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'standard_8x8' },
+        program: buildProgram(8, 'relative', [
+          { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+          { x: 1, y: 0, type: 'counter_op', params: { reg: 'C', op: 'set', value: lVal }, next: { x: 2, y: 0 } },
+          { x: 2, y: 0, type: 'counter_op', params: { reg: 'D', op: 'set', value: rVal }, next: { x: 3, y: 0 } },
+          { x: 3, y: 0, type: 'cond_var_cmp', params: { left: 'C', op, right: 'D' }, yes: { x: 4, y: 0 }, no: { x: 3, y: 1 } },
+          { x: 4, y: 0, type: 'mode_set', params: { mode: 1 }, next: null },
+          { x: 3, y: 1, type: 'mode_set', params: { mode: 2 }, next: null },
+        ]),
+      };
+      const stCmp = createBattleState({ player: cmpBp, enemy: ENEMY_DUMMY });
+      runTankChipProgram(stCmp.tanks[0], 1, stCmp.arena, stCmp.projectiles, stCmp.tanks);
+      expect(stCmp.tanks[0].mode).toBe(expected ? 1 : 2);
+    }
+
+    // Realistic closing-in delta detection: b = a; a = enemy_dist; if a < b -> mode = 1 else mode = 2
+    const deltaBp: TankBlueprint = {
+      ...DEFAULT_PLAYER_BLUEPRINT,
+      assembly: { ...DEFAULT_PLAYER_BLUEPRINT.assembly, cpu: 'mini_4x4' },
+      program: buildProgram(4, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'var_assign', params: { reg: 'B', src: 'A' }, next: { x: 2, y: 0 } },
+        { x: 2, y: 0, type: 'var_assign', params: { reg: 'A', src: 'enemy_dist' }, next: { x: 2, y: 1 } },
+        { x: 2, y: 1, type: 'cond_var_cmp', params: { left: 'A', op: 'lt', right: 'B' }, yes: { x: 3, y: 1 }, no: { x: 1, y: 1 } },
+        { x: 3, y: 1, type: 'mode_set', params: { mode: 1 }, next: null },
+        { x: 1, y: 1, type: 'mode_set', params: { mode: 2 }, next: null },
+      ]),
+    };
+    const stDelta = createBattleState({ player: deltaBp, enemy: ENEMY_DUMMY });
+    stDelta.tanks[0].detectedEnemy = {
+      id: stDelta.tanks[1].id,
+      x: 600,
+      y: 400,
+      vx: 0,
+      vy: 0,
+      speed: 0,
+      heading: 0,
+      distance: 400,
+      bearingFromBody: 0,
+      bearingFromTurret: 0,
+      absoluteBearing: 90,
+      hp: 100,
+      maxHp: 100,
+      lastSeenTick: 1,
+    };
+    stDelta.tanks[0].x = 200;
+    stDelta.tanks[0].y = 400;
+    runTankChipProgram(stDelta.tanks[0], 1, stDelta.arena, stDelta.projectiles, stDelta.tanks);
+    expect(stDelta.tanks[0].counters).toMatchObject({ A: 400, B: 0 });
+    expect(stDelta.tanks[0].mode).toBe(2); // 400 is not < 0
+    // Next tick: enemy moved closer (dist 350 < prev 400)
+    stDelta.tanks[0].detectedEnemy.x = 550;
+    stDelta.tanks[0].detectedEnemy.lastSeenTick = 2;
+    runTankChipProgram(stDelta.tanks[0], 2, stDelta.arena, stDelta.projectiles, stDelta.tanks);
+    expect(stDelta.tanks[0].counters).toMatchObject({ A: 350, B: 400 });
+    expect(stDelta.tanks[0].mode).toBe(1); // closing in!
+
+    // 4. Python parser register tier checks & auto-sizing + full round-trip
+    const regDSource = [
+      'def on_tick():',
+      '  d = enemy_dist',
+      '  if d < a:',
+      '    mode = 1',
+    ].join('\n');
+    const direct4x4 = parsePythonSourceToProgram(regDSource, 4, 'relative');
+    expect(direct4x4.ok).toBe(false);
+    if (!direct4x4.ok) {
+      expect(direct4x4.suggestedSize).toBe(8);
+      expect(direct4x4.error).toContain('d');
+    }
+
+    const autoUp = parsePythonSourceWithAutoSize(regDSource, 4, 'relative');
+    expect(autoUp.ok).toBe(true);
+    if (autoUp.ok) {
+      expect(autoUp.program.gridSize).toBe(8);
+      expect(autoUp.warnings?.[0]).toContain('4×4 → 8×8');
+    }
+
+    const capped4x4 = parsePythonSourceWithAutoSize(regDSource, 4, 'relative', 4);
+    expect(capped4x4.ok).toBe(false);
+
+    // Round-trip all var_assign sources (copy + 8 sensors) and cond_var_cmp operators on 12x12
+    const fullVarSrc = [
+      'def on_tick():',
+      '  b = a',
+      '  c = enemy_dist',
+      '  d = hp_percent',
+      '  e = enemy_hp_pct',
+      '  a = speed_pct',
+      '  b = enemy_speed',
+      '  c = time_left',
+      '  d = sp_ammo',
+      '  e = mode',
+      '  if c < d:',
+      '    if e != a:',
+      '      mode = 1',
+    ].join('\n');
+    const parsedFull = parsePythonSourceToProgram(fullVarSrc, 12, 'relative');
+    expect(parsedFull.ok).toBe(true);
+    if (parsedFull.ok) {
+      const flat = parsedFull.program.cells.flat().filter((c): c is NonNullable<typeof c> => c !== null);
+      expect(flat.some((c) => c.type === 'var_assign' && c.params.reg === 'B' && c.params.src === 'A')).toBe(true);
+      expect(flat.some((c) => c.type === 'var_assign' && c.params.reg === 'C' && c.params.src === 'enemy_dist')).toBe(true);
+      expect(flat.some((c) => c.type === 'var_assign' && c.params.reg === 'D' && c.params.src === 'hp_percent')).toBe(true);
+      expect(flat.some((c) => c.type === 'var_assign' && c.params.reg === 'E' && c.params.src === 'enemy_hp_pct')).toBe(true);
+      expect(flat.some((c) => c.type === 'var_assign' && c.params.reg === 'A' && c.params.src === 'speed_pct')).toBe(true);
+      expect(flat.some((c) => c.type === 'var_assign' && c.params.reg === 'B' && c.params.src === 'enemy_speed')).toBe(true);
+      expect(flat.some((c) => c.type === 'var_assign' && c.params.reg === 'C' && c.params.src === 'time_left')).toBe(true);
+      expect(flat.some((c) => c.type === 'var_assign' && c.params.reg === 'D' && c.params.src === 'sp_ammo')).toBe(true);
+      expect(flat.some((c) => c.type === 'var_assign' && c.params.reg === 'E' && c.params.src === 'mode')).toBe(true);
+      expect(flat.some((c) => c.type === 'cond_var_cmp' && c.params.left === 'C' && c.params.op === 'lt' && c.params.right === 'D')).toBe(true);
+      expect(flat.some((c) => c.type === 'cond_var_cmp' && c.params.left === 'E' && c.params.op === 'neq' && c.params.right === 'A')).toBe(true);
+
+      const outText = transpileProgramToLines(parsedFull.program, 'var_test', false)
+        .map((l) => l.text)
+        .join('\n');
+      expect(outText).toContain('b = a');
+      expect(outText).toContain('c = enemy_dist');
+      expect(outText).toContain('d = hp_percent');
+      expect(outText).toContain('e = enemy_hp_pct');
+      expect(outText).toContain('a = speed_pct');
+      expect(outText).toContain('b = enemy_speed');
+      expect(outText).toContain('c = time_left');
+      expect(outText).toContain('d = sp_ammo');
+      expect(outText).toContain('e = mode');
+      expect(outText).toContain('if c < d:');
+      expect(outText).toContain('if e != a:');
+    }
+  });
+
+  it('implements datalink passive SP (12t), enableDataLink arena rule, team enemy/hit bearing & radar/body modes, and Python round-trip', () => {
+    // 1. Part spec & weight penalty (12t, 0 ammo, passive -> fire_sp ignored & cond_sub_ready false)
+    expect(SUB_WEAPON_SPECS.datalink.weight).toBe(12);
+    expect(SUB_WEAPON_SPECS.datalink.maxAmmo).toBe(0);
+    expect(SUB_WEAPON_SPECS.datalink.cooldownTicks).toBe(0);
+
+    const dlReceiverBp: TankBlueprint = {
+      ...DEFAULT_PLAYER_BLUEPRINT,
+      id: 'dl_receiver',
+      name: 'リンク受信機',
+      assembly: {
+        chassis: 'standard',
+        mainGun: 'standard',
+        radar: 'long',
+        cpu: 'standard_8x8',
+        subWeapon: 'datalink',
+      },
+      program: buildProgram(8, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'cond_sub_ready', yes: { x: 1, y: 1 }, no: { x: 2, y: 0 } },
+        { x: 1, y: 1, type: 'mode_set', params: { mode: 2 }, next: null },
+        { x: 2, y: 0, type: 'act_sub_weapon', params: {}, next: { x: 3, y: 0 } },
+        { x: 3, y: 0, type: 'var_assign', params: { reg: 'A', src: 'team_enemy_dist' }, next: { x: 4, y: 0 } },
+        { x: 4, y: 0, type: 'var_assign', params: { reg: 'B', src: 'team_enemy_bearing' }, next: { x: 5, y: 0 } },
+        { x: 5, y: 0, type: 'var_assign', params: { reg: 'C', src: 'team_hit_dist' }, next: { x: 6, y: 0 } },
+        { x: 6, y: 0, type: 'var_assign', params: { reg: 'D', src: 'team_hit_bearing' }, next: { x: 6, y: 1 } },
+        { x: 6, y: 1, type: 'act_turn_radar', params: { mode: 'team_enemy', angle: 60 }, next: { x: 6, y: 2 } },
+        { x: 6, y: 2, type: 'act_turn_body', params: { mode: 'team_hit', angle: 0, wait: 0 }, next: null },
+      ]),
+    };
+
+    // Solo / OFF / non-datalink guards: all 4 sensors return -1, body does not turn, radar falls back to sweep
+    const stOff = createBattleState({
+      player: dlReceiverBp,
+      enemies: [ENEMY_DUMMY, ENEMY_DUMMY],
+      teamBattle: true,
+      enableDataLink: false,
+    });
+    stOff.tanks[1].team = 'player'; // make slot 1 an ally
+    stOff.tanks[1].detectedEnemy = {
+      id: stOff.tanks[2].id,
+      x: 900,
+      y: 400,
+      vx: 0,
+      vy: 0,
+      speed: 0,
+      heading: 0,
+      distance: 300,
+      bearingFromBody: 0,
+      bearingFromTurret: 0,
+      absoluteBearing: 90,
+      hp: 100,
+      maxHp: 100,
+      lastSeenTick: 1,
+    };
+    stOff.tanks[1].lastAttackHitTick = 1;
+    const offRes = runTankChipProgram(stOff.tanks[0], 1, stOff.arena, stOff.projectiles, stOff.tanks);
+    expect(stOff.tanks[0].subAmmo).toBe(0);
+    expect(stOff.tanks[0].mode).toBe(0); // cond_sub_ready must be false
+    expect(offRes.commands.useSubWeapon).toBe(false);
+    expect(stOff.tanks[0].counters).toMatchObject({ A: -1, B: -1, C: -1, D: -1 });
+    expect(offRes.commands.bodyTurnDelta).toBe(0);
+
+    // Solo (teamBattle: false) even with enableDataLink: true -> still blocked
+    const stSolo = createBattleState({
+      player: dlReceiverBp,
+      enemies: [ENEMY_DUMMY],
+      teamBattle: false,
+      enableDataLink: true,
+    });
+    runTankChipProgram(stSolo.tanks[0], 1, stSolo.arena, stSolo.projectiles, stSolo.tanks);
+    expect(stSolo.tanks[0].counters).toMatchObject({ A: -1, B: -1, C: -1, D: -1 });
+
+    // Non-datalink SP (missile) even when teamBattle + enableDataLink true -> blocked (-1)
+    const noDlBp: TankBlueprint = {
+      ...dlReceiverBp,
+      assembly: { ...dlReceiverBp.assembly, subWeapon: 'missile' },
+      program: buildProgram(8, 'relative', [
+        { x: 0, y: 0, type: 'start', next: { x: 1, y: 0 } },
+        { x: 1, y: 0, type: 'var_assign', params: { reg: 'A', src: 'team_enemy_dist' }, next: { x: 2, y: 0 } },
+        { x: 2, y: 0, type: 'var_assign', params: { reg: 'B', src: 'team_enemy_bearing' }, next: { x: 3, y: 0 } },
+        { x: 3, y: 0, type: 'var_assign', params: { reg: 'C', src: 'team_hit_dist' }, next: { x: 4, y: 0 } },
+        { x: 4, y: 0, type: 'var_assign', params: { reg: 'D', src: 'team_hit_bearing' }, next: null },
+      ]),
+    };
+    const stNoSp = createBattleState({
+      player: noDlBp,
+      enemies: [ENEMY_DUMMY, ENEMY_DUMMY],
+      teamBattle: true,
+      enableDataLink: true,
+    });
+    stNoSp.tanks[1].team = 'player';
+    stNoSp.tanks[1].detectedEnemy = { ...stOff.tanks[1].detectedEnemy! };
+    stNoSp.tanks[1].lastAttackHitTick = 1;
+    runTankChipProgram(stNoSp.tanks[0], 1, stNoSp.arena, stNoSp.projectiles, stNoSp.tanks);
+    expect(stNoSp.tanks[0].counters).toMatchObject({ A: -1, B: -1, C: -1, D: -1 });
+
+    // 2. Active team data-link: plain solo ally (without datalink!) locks enemy & gets hit -> receiver gets closest coords
+    const stOn = createBattleState({
+      player: dlReceiverBp,
+      enemies: [ENEMY_DUMMY, ENEMY_DUMMY, ENEMY_DUMMY],
+      arenaSize: 'large',
+      playerSpawn: { x: 200, y: 500, bodyAngle: 0, turretAngle: 0, radarAngle: 0 },
+      enemySpawns: [
+        { x: 500, y: 500, bodyAngle: 90, turretAngle: 90, radarAngle: 90 }, // ally 1 (300px East)
+        { x: 200, y: 200, bodyAngle: 0, turretAngle: 0, radarAngle: 0 }, // ally 2 (300px North) - further hit vs closer
+        { x: 1100, y: 500, bodyAngle: 270, turretAngle: 270, radarAngle: 270 }, // actual enemy (900px East)
+      ],
+      teamBattle: true,
+      enableDataLink: true,
+    });
+    stOn.tanks[1].team = 'player'; // ally 1 (plain ENEMY_DUMMY without datalink!)
+    stOn.tanks[2].team = 'player'; // ally 2
+    stOn.tanks[2].x = 200;
+    stOn.tanks[2].y = 100; // 400px North (further than ally 1 at 300px East)
+
+    // Receiver's own lock & hit must NOT echo to itself
+    stOn.tanks[0].lastAttackHitTick = 1;
+    // Ally 1 locks enemy at (1100, 500) -> 900px East (bearing 90) from receiver (200, 500)
+    stOn.tanks[1].detectedEnemy = {
+      id: stOn.tanks[3].id,
+      x: 1100,
+      y: 500,
+      vx: 0,
+      vy: 0,
+      speed: 0,
+      heading: 270,
+      distance: 600,
+      bearingFromBody: 0,
+      bearingFromTurret: 0,
+      absoluteBearing: 90,
+      hp: 130,
+      maxHp: 130,
+      lastSeenTick: 1,
+    };
+    // Ally 1 hit at (500, 500) -> 300px East (bearing 90), Ally 2 hit at (200, 100) -> 400px North (closest wins = Ally 1)
+    stOn.tanks[1].lastAttackHitTick = 1;
+    stOn.tanks[2].lastAttackHitTick = 1;
+
+    const onRes = runTankChipProgram(stOn.tanks[0], 1, stOn.arena, stOn.projectiles, stOn.tanks);
+    expect(stOn.tanks[0].counters).toMatchObject({ A: 900, B: 90, C: 300, D: 90 });
+    expect(onRes.commands.radarTurnDelta).toBeCloseTo(90, 5); // radar turns East toward team_enemy
+    expect(onRes.commands.bodyTurnDelta).toBeCloseTo(90, 5); // body turns East toward team_hit
+
+    // Hit expires after 60 ticks (at tick 62 -> -1)
+    const expiredRes = runTankChipProgram(stOn.tanks[0], 62, stOn.arena, stOn.projectiles, stOn.tanks);
+    expect(stOn.tanks[0].counters).toMatchObject({ A: -1, B: -1, C: -1, D: -1 });
+    expect(expiredRes.commands.bodyTurnDelta).toBe(0);
+
+    // 3. Battlefield integration: config.enableDataLink propagates & report mentions データリンク
+    const entryP = createRosterEntryFromBlueprint(dlReceiverBp, 'test');
+    const entryA = createRosterEntryFromBlueprint(ENEMY_DUMMY, 'test');
+    const entryE1 = createRosterEntryFromBlueprint(ENEMY_DUMMY, 'test');
+    const entryE2 = createRosterEntryFromBlueprint(ENEMY_DUMMY, 'test');
+    const bfCfg = {
+      ...DEFAULT_BATTLEFIELD_CONFIG,
+      format: 'team_match' as const,
+      enableDataLink: true,
+    };
+    const bfParts = [
+      { entry: entryP, teamId: 'team_a', teamLabel: 'Team A', teamColor: '#38bdf8', slotIndex: 0 },
+      { entry: entryA, teamId: 'team_a', teamLabel: 'Team A', teamColor: '#38bdf8', slotIndex: 1 },
+      { entry: entryE1, teamId: 'team_b', teamLabel: 'Team B', teamColor: '#f59e0b', slotIndex: 2 },
+      { entry: entryE2, teamId: 'team_b', teamLabel: 'Team B', teamColor: '#f59e0b', slotIndex: 3 },
+    ];
+    const bfState = createBattlefieldMatchState(bfParts, bfCfg, 12345);
+    expect(bfState.arena.enableDataLink).toBe(true);
+    const report = buildMatchReport(bfState, bfParts, bfCfg);
+    expect(formatMatchReportText(report)).toContain('データリンク');
+
+    // 4. Python transpile & parse round-trip
+    const dlPy = [
+      'special = "datalink"',
+      'def on_tick():',
+      '  a = team_enemy_dist',
+      '  b = team_enemy_bearing',
+      '  c = team_hit_dist',
+      '  d = team_hit_bearing',
+      '  turn_radar(mode="team_enemy")',
+      '  turn_body(mode="team_hit")',
+      '  turn_radar(mode="team_hit")',
+      '  turn_body(mode="team_enemy", angle=45, wait=True)',
+    ].join('\n');
+    const parsedDl = parsePythonSourceToProgram(dlPy, 8, 'relative');
+    expect(parsedDl.ok).toBe(true);
+    if (parsedDl.ok) {
+      expect(parsedDl.subWeaponId).toBe('datalink');
+      const flat = parsedDl.program.cells.flat().filter((c): c is NonNullable<typeof c> => c !== null);
+      expect(flat.some((c) => c.type === 'var_assign' && c.params.reg === 'A' && c.params.src === 'team_enemy_dist')).toBe(true);
+      expect(flat.some((c) => c.type === 'var_assign' && c.params.reg === 'B' && c.params.src === 'team_enemy_bearing')).toBe(true);
+      expect(flat.some((c) => c.type === 'var_assign' && c.params.reg === 'C' && c.params.src === 'team_hit_dist')).toBe(true);
+      expect(flat.some((c) => c.type === 'var_assign' && c.params.reg === 'D' && c.params.src === 'team_hit_bearing')).toBe(true);
+      expect(flat.some((c) => c.type === 'act_turn_radar' && c.params.mode === 'team_enemy')).toBe(true);
+      expect(flat.some((c) => c.type === 'act_turn_radar' && c.params.mode === 'team_hit')).toBe(true);
+      expect(flat.some((c) => c.type === 'act_turn_body' && c.params.mode === 'team_hit' && c.params.angle === 0)).toBe(true);
+      expect(flat.some((c) => c.type === 'act_turn_body' && c.params.mode === 'team_enemy' && c.params.angle === 45 && c.params.wait === 1)).toBe(true);
+
+      const outDl = transpileProgramToLines(
+        parsedDl.program,
+        'dl_test',
+        false,
+        'long',
+        'standard',
+        'standard',
+        'datalink'
+      )
+        .map((l) => l.text)
+        .join('\n');
+      expect(outDl).toContain('"type": "datalink"');
+      expect(outDl).toContain('a = team_enemy_dist');
+      expect(outDl).toContain('b = team_enemy_bearing');
+      expect(outDl).toContain('c = team_hit_dist');
+      expect(outDl).toContain('d = team_hit_bearing');
+      expect(outDl).toContain('turn_radar(mode="team_enemy")');
+      expect(outDl).toContain('turn_body(mode="team_hit")');
+      expect(outDl).toContain('turn_radar(mode="team_hit")');
+      expect(outDl).toContain('turn_body(mode="team_enemy", angle=45, wait=True)');
+    }
+  });
+});
+
 
 
 

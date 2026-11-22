@@ -35,7 +35,12 @@ import {
   LESSON_TITLES,
   resolveMissionVariant,
 } from './data/learningMissions';
-import { CHASSIS_SPECS, cpuIdForGridSize, SUB_WEAPON_SPECS } from './data/parts';
+import {
+  CHASSIS_SPECS,
+  cpuIdForGridSize,
+  getAllowedRegistersForGridSize,
+  SUB_WEAPON_SPECS,
+} from './data/parts';
 import { validateAndRepairBlueprint } from './utils/blueprintGatekeeper';
 import {
   buildProgram,
@@ -237,6 +242,7 @@ export function App() {
   const [obstacleMode, setObstacleMode] = useState<ObstacleMode>('none');
   const [mapSeed, setMapSeed] = useState<number>(-1);
   const [freeTeamBattle, setFreeTeamBattle] = useState<boolean>(false);
+  const [freeEnableDataLink, setFreeEnableDataLink] = useState<boolean>(false);
   const enemyFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeLearningMission = LEARNING_MISSIONS[learningIndex];
@@ -354,6 +360,7 @@ export function App() {
         arenaSize: freeArenaSize,
         obstacles: generateArenaObstacles(obstacleMode, mapSeed, freeArenaSize),
         teamBattle: freeTeamBattle && cappedEnemies.length > 1,
+        enableDataLink: freeTeamBattle && cappedEnemies.length > 1 && freeEnableDataLink,
       });
     },
     [
@@ -366,6 +373,7 @@ export function App() {
       mapSeed,
       freeArenaSize,
       freeTeamBattle,
+      freeEnableDataLink,
       maxEnemySlots,
     ]
   );
@@ -754,6 +762,7 @@ export function App() {
     seed?: number;
     arenaSize?: ArenaSizeId;
     teamBattle?: boolean;
+    enableDataLink?: boolean;
   }): BattleState => {
     const maxSlots = opts?.enemies ? Math.min(opts.enemies.length, MAX_BATTLE_TANKS - 1) : maxEnemySlots;
     const capped = (opts?.enemies ?? freeEnemies).slice(0, maxSlots);
@@ -761,12 +770,14 @@ export function App() {
     const nextSeed = opts?.seed ?? mapSeed;
     const nextSize = opts?.arenaSize ?? freeArenaSize;
     const nextTeam = opts?.teamBattle ?? freeTeamBattle;
+    const nextDataLink = opts?.enableDataLink ?? freeEnableDataLink;
     return createBattleState({
       player: cloneBlueprint(freePlayerBp),
       enemies: capped.map(cloneBlueprint),
       arenaSize: nextSize,
       obstacles: generateArenaObstacles(nextObsMode, nextSeed, nextSize),
       teamBattle: nextTeam && capped.length > 1,
+      enableDataLink: nextTeam && capped.length > 1 && nextDataLink,
     });
   };
 
@@ -912,6 +923,12 @@ export function App() {
     setFreeTeamBattle(nextTeamBattle);
     setIsPlaying(false);
     setBattleState(buildFreeBattle({ teamBattle: nextTeamBattle }));
+  };
+
+  const handleChangeFreeEnableDataLink = (nextEnable: boolean) => {
+    setFreeEnableDataLink(nextEnable);
+    setIsPlaying(false);
+    setBattleState(buildFreeBattle({ enableDataLink: nextEnable }));
   };
 
   const updatePlayerBlueprint = (nextBp: TankBlueprint, resetMatch: boolean) => {
@@ -2215,6 +2232,20 @@ export function App() {
                     </label>
                   )}
 
+                  {freeEnemies.length > 1 && freeTeamBattle && (
+                    <label
+                      className="battle-ctrl-item"
+                      title="ONにすると、SP「データリンク受信機」装備機が味方の捕捉敵・被弾座標を受信します"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={freeEnableDataLink}
+                        onChange={(e) => handleChangeFreeEnableDataLink(e.target.checked)}
+                      />
+                      <span>📡 データリンク</span>
+                    </label>
+                  )}
+
                   {freeEnemies.length > 1 && (
                     <div className="opponent-chip-bar">
                       <span className="opponent-chip">
@@ -2279,7 +2310,16 @@ export function App() {
                   <span>main_cd: {playerTank ? playerTank.gunHeat.toFixed(2) : '0.00'}</span>
                   <span>sp_cd: {playerTank ? playerTank.subCooldown : 0}t</span>
                   <span>
-                    CNT A:{playerTank?.counters.A ?? 0} B:{playerTank?.counters.B ?? 0}
+                    CNT{' '}
+                    {getAllowedRegistersForGridSize(
+                      playerTank?.blueprint.program.gridSize ?? currentPlayerBp.program.gridSize
+                    )
+                      .map((reg) => {
+                        const raw = playerTank?.counters[reg] ?? 0;
+                        const val = Number.isInteger(raw) ? raw : Number(raw.toFixed(1));
+                        return `${reg}:${val}`;
+                      })
+                      .join(' ')}
                   </span>
                   <span>M:{playerTank?.mode ?? 0}</span>
                 </div>
