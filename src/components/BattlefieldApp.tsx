@@ -5,12 +5,16 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   Copy,
   Cpu,
+  Download,
   Eye,
   EyeOff,
   FastForward,
+  Film,
   History,
+  Lock,
   Mic,
   Pause,
   Play,
@@ -26,6 +30,7 @@ import {
   Users,
   Volume2,
   Wrench,
+  X,
   Zap,
   ZoomIn,
   ZoomOut,
@@ -60,8 +65,11 @@ import {
   BattlefieldParticipant,
   BattlefieldRosterEntry,
   BattlefieldRuleId,
+  buildCompetitionUnits,
   buildMatchReport,
+  buildParticipantsFromReplay,
   buildParticipantsFromUnitPair,
+  buildReplayPackageFromMatch,
   clearBattlefieldSession,
   CompetitionUnit,
   computeBattlefieldHudLayout,
@@ -87,6 +95,7 @@ import {
   LeagueMatch,
   loadBattlefieldSession,
   OUTER_WALL_MODE_SPECS,
+  PairMatchingMode,
   parseImportedTankContent,
   pickRandomBattleRoyaleEntries,
   resolveMatchConfigForGame,
@@ -112,8 +121,11 @@ import {
   ArenaSizeId,
   BattleState,
   CameraMode,
+  DeduplicateStrategy,
   ObstacleMode,
   OuterWallMode,
+  ReplayPackage,
+  RulePackage,
   TankBlueprint,
 } from '../types/game';
 import {
@@ -121,7 +133,18 @@ import {
   getAutoTankColor,
   sanitizeAuthorName,
 } from '../utils/codeParser';
-import { loadSavedBlueprints } from '../utils/share';
+import {
+  decodeRuleCode,
+  deduplicateExtractedTanks,
+  exportReplayJsonFile,
+  extractShareCodesFromText,
+  formatReplayCardText,
+  formatRuleCardText,
+  loadSavedBlueprints,
+  normalizeShareRuleConfig,
+  parseReplayFileText,
+  sanitizeTeamLabel,
+} from '../utils/share';
 import { BattleCanvas3D } from './BattleCanvas3D';
 
 const BASE_TPS = 20;
@@ -140,103 +163,6 @@ function createInitialRoster(): BattlefieldRosterEntry[] {
       })
     )
   );
-}
-
-function buildUnitsForCompetition(
-  entries: BattlefieldRosterEntry[],
-  config: BattlefieldConfig
-): { units: CompetitionUnit[]; skippedNames: string[] } {
-  const skippedNames: string[] = [];
-  const enabled = entries.filter((e) => e.enabled);
-
-  if (config.teamUnitSize === 1 && config.cpuRegulation !== 'pair_6x6_4x4') {
-    const units: CompetitionUnit[] = [];
-    enabled.forEach((entry) => {
-      const chk = validateEntryForRegulation(entry, config.cpuRegulation);
-      if (!chk.valid) {
-        skippedNames.push(`${entry.machineName} (${chk.reason ?? '規格外'})`);
-        return;
-      }
-      units.push({
-        unitId: `unit_${entry.entryId}`,
-        unitName: `${entry.machineName} (${entry.playerName})`,
-        entries: [entry],
-        color: getAutoTankColor(units.length),
-      });
-    });
-    return { units, skippedNames };
-  }
-
-  // Pair unit assembly (2 tanks per unit)
-  const units: CompetitionUnit[] = [];
-  if (config.cpuRegulation === 'pair_6x6_4x4') {
-    const fourPool = enabled.filter((e) => e.blueprint.program.gridSize === 4);
-    const sixPool = enabled.filter((e) => e.blueprint.program.gridSize === 6);
-    const invalid = enabled.filter((e) => e.blueprint.program.gridSize > 6);
-    invalid.forEach((e) =>
-      skippedNames.push(`${e.machineName} (${e.blueprint.program.gridSize}×${e.blueprint.program.gridSize}はペア規格外)`)
-    );
-
-    const usedIds = new Set<string>();
-    // First pair 6x6 + 4x4 cleanly; leftover 4x4s can pair with each other (since 4<=6 and 4<=4)
-    for (const s of sixPool) {
-      const partner = fourPool.find((f) => !usedIds.has(f.entryId));
-      if (!partner) {
-        skippedNames.push(`${s.machineName} (4×4のパートナー不足)`);
-        continue;
-      }
-      usedIds.add(s.entryId);
-      usedIds.add(partner.entryId);
-      const idx = units.length;
-      units.push({
-        unitId: `pair_${idx + 1}`,
-        unitName: `${s.playerName} & ${partner.playerName}`,
-        entries: [s, partner],
-        color: getAutoTankColor(idx),
-      });
-    }
-    const leftoverFour = fourPool.filter((f) => !usedIds.has(f.entryId));
-    for (let i = 0; i + 1 < leftoverFour.length; i += 2) {
-      const a = leftoverFour[i];
-      const b = leftoverFour[i + 1];
-      const idx = units.length;
-      units.push({
-        unitId: `pair_${idx + 1}`,
-        unitName: `${a.playerName} & ${b.playerName}`,
-        entries: [a, b],
-        color: getAutoTankColor(idx),
-      });
-    }
-    if (leftoverFour.length % 2 === 1) {
-      const last = leftoverFour[leftoverFour.length - 1];
-      skippedNames.push(`${last.machineName} (ペア相手不足)`);
-    }
-    return { units, skippedNames };
-  }
-
-  const eligible = enabled.filter((e) => {
-    const chk = validateEntryForRegulation(e, config.cpuRegulation);
-    if (!chk.valid) {
-      skippedNames.push(`${e.machineName} (${chk.reason ?? '規格外'})`);
-      return false;
-    }
-    return true;
-  });
-  for (let i = 0; i + 1 < eligible.length; i += 2) {
-    const a = eligible[i];
-    const b = eligible[i + 1];
-    const idx = units.length;
-    units.push({
-      unitId: `pair_${idx + 1}`,
-      unitName: `${a.playerName} & ${b.playerName}`,
-      entries: [a, b],
-      color: getAutoTankColor(idx),
-    });
-  }
-  if (eligible.length % 2 === 1) {
-    skippedNames.push(`${eligible[eligible.length - 1].machineName} (ペア相手不足)`);
-  }
-  return { units, skippedNames };
 }
 
 function buildParticipantsForSingleMatch(
@@ -517,7 +443,31 @@ export const BattlefieldApp: React.FC = () => {
   const [recentPlayedEntryIds, setRecentPlayedEntryIds] = useState<Set<string>>(() => new Set());
   const [vsBannerDismissed, setVsBannerDismissed] = useState(false);
 
+  const [rosterFilter, setRosterFilter] = useState('');
+  const [showBulkImportModal, setShowBulkImportModal] = useState(false);
+  const [bulkImportText, setBulkImportText] = useState('');
+  const [bulkDedupStrategy, setBulkDedupStrategy] =
+    useState<DeduplicateStrategy>('by_author_and_machine');
+  const [bulkReplaceExisting, setBulkReplaceExisting] = useState(true);
+  const [bulkExcludedOrders, setBulkExcludedOrders] = useState<Set<number>>(() => new Set());
+  const [bulkTeamOverrides, setBulkTeamOverrides] = useState<Record<number, string>>({});
+
+  const [showRuleImportModal, setShowRuleImportModal] = useState(false);
+  const [ruleCodeInput, setRuleCodeInput] = useState('');
+  const [ruleCodeError, setRuleCodeError] = useState<string | null>(null);
+
+  const [showReplayModal, setShowReplayModal] = useState(false);
+  const [replayInputText, setReplayInputText] = useState('');
+  const [replayInputError, setReplayInputError] = useState<string | null>(null);
+  const [activeReplayPack, setActiveReplayPack] = useState<ReplayPackage | null>(null);
+
+  const [batchSimProgress, setBatchSimProgress] = useState<{ done: number; total: number } | null>(
+    null
+  );
+  const batchSimCancelRef = useRef(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const replayFileInputRef = useRef<HTMLInputElement | null>(null);
   const accumulatorRef = useRef(0);
   const recordedFinishRef = useRef(false);
   const autoAdvanceTimerRef = useRef<number | null>(null);
@@ -641,6 +591,7 @@ export const BattlefieldApp: React.FC = () => {
 
   useEffect(() => {
     return () => {
+      batchSimCancelRef.current = true;
       clearAutoTimer();
       clearResultModalTimer();
     };
@@ -701,7 +652,13 @@ export const BattlefieldApp: React.FC = () => {
   );
 
   const rebuildFormatAndMatch = useCallback(
-    (nextRoster: BattlefieldRosterEntry[], nextConfig: BattlefieldConfig) => {
+    (
+      nextRoster: BattlefieldRosterEntry[],
+      nextConfig: BattlefieldConfig,
+      options?: { shuffleUnits?: boolean }
+    ) => {
+      batchSimCancelRef.current = true;
+      setBatchSimProgress(null);
       clearAutoTimer();
       clearResultModalTimer();
       goalPauseUntilRef.current = 0;
@@ -719,7 +676,9 @@ export const BattlefieldApp: React.FC = () => {
       }
 
       const seriesBestOf: 1 | 3 = nextConfig.seriesFormat === 'bo3' ? 3 : 1;
-      const { units, skippedNames } = buildUnitsForCompetition(nextRoster, nextConfig);
+      const { units, skippedNames } = buildCompetitionUnits(nextRoster, nextConfig, {
+        shuffleUnits: options?.shuffleUnits,
+      });
       const skipMsg =
         skippedNames.length > 0 ? `規格外・対象外: ${skippedNames.join(', ')}` : null;
 
@@ -776,7 +735,7 @@ export const BattlefieldApp: React.FC = () => {
         setBattleState(emptyState);
         return;
       }
-      const matches = createLeagueSchedule(units, seriesBestOf);
+      const matches = createLeagueSchedule(units, seriesBestOf, nextConfig.leagueMaxRounds);
       setLeagueData({ units, matches });
       setMatchNotice(skipMsg);
       const first = matches[0];
@@ -795,7 +754,7 @@ export const BattlefieldApp: React.FC = () => {
         }
       }
     },
-    [clearAutoTimer, loadCompetitionMatchIntoArena, loadSingleMatch]
+    [clearAutoTimer, clearResultModalTimer, resetCommentary, loadCompetitionMatchIntoArena, loadSingleMatch]
   );
 
   const handleFormatChange = (format: BattlefieldFormat) => {
@@ -917,6 +876,10 @@ export const BattlefieldApp: React.FC = () => {
       setShowResultModal(true);
     }, 1000);
 
+    if (activeReplayPack) {
+      return;
+    }
+
     const seriesBestOf: 1 | 3 = config.seriesFormat === 'bo3' ? 3 : 1;
 
     if (config.format === 'tournament' && tournamentBracket && activeMatchId) {
@@ -1023,6 +986,7 @@ export const BattlefieldApp: React.FC = () => {
     clearAutoTimer,
     clearResultModalTimer,
     loadCompetitionMatchIntoArena,
+    activeReplayPack,
   ]);
 
   const handleInstantFinishCurrentMatch = () => {
@@ -1044,7 +1008,10 @@ export const BattlefieldApp: React.FC = () => {
   const handleSimulateAllRemainingCompetition = () => {
     clearAutoTimer();
     setIsPlaying(false);
+    setActiveReplayPack(null);
+    batchSimCancelRef.current = false;
     const seriesBestOf: 1 | 3 = config.seriesFormat === 'bo3' ? 3 : 1;
+    const CHUNK_MATCHES = 3;
 
     const applySimulatedFinalState = (
       parts: BattlefieldParticipant[],
@@ -1054,6 +1021,7 @@ export const BattlefieldApp: React.FC = () => {
       finalMatchId: string | null,
       toastMsg: string
     ) => {
+      setBatchSimProgress(null);
       setActiveMatchConfig(finalCfg);
       setActiveParticipants(parts);
       if (finalMatchId) setActiveMatchId(finalMatchId);
@@ -1073,81 +1041,36 @@ export const BattlefieldApp: React.FC = () => {
 
     if (config.format === 'tournament' && tournamentBracket) {
       let cur = tournamentBracket;
+      const totalTodo = Math.max(
+        1,
+        cur.rounds.flat().filter((m) => !m.winnerUnitId && !m.isBye).length
+      );
+      let doneCount = 0;
       let lastRep: ReturnType<typeof buildMatchReport> | null = null;
       let lastState: BattleState | null = null;
       let lastParts: BattlefieldParticipant[] = [];
       let lastCfg = config;
       let lastMatchId: string | null = null;
       let safety = 0;
-      while (safety < 256) {
-        safety += 1;
-        const nextM = cur.rounds.flat().find((m) => !m.winnerUnitId && m.unitAId && m.unitBId);
-        if (!nextM) break;
-        const uA = cur.units.find((u) => u.unitId === nextM.unitAId);
-        const uB = cur.units.find((u) => u.unitId === nextM.unitBId);
-        if (!uA || !uB) break;
-        const parts = buildParticipantsFromUnitPair(uA, uB);
-        const gameIdx = nextM.gameReports?.length ?? 0;
-        const matchCfg = resolveMatchConfigForGame(config, gameIdx);
-        const sim = simulateMatchHeadless(parts, matchCfg);
-        const winId =
-          sim.report.winnerTeamId === 'unit_A'
-            ? uA.unitId
-            : sim.report.winnerTeamId === 'unit_B'
-              ? uB.unitId
-              : null;
-        cur = applyTournamentGameResult(
-          cur,
-          nextM.matchId,
-          winId,
-          sim.report,
-          sim.report.winType === 'draw',
-          seriesBestOf
-        );
-        lastRep = sim.report;
-        lastState = sim.state;
-        lastParts = parts;
-        lastCfg = matchCfg;
-        lastMatchId = nextM.matchId;
-      }
-      setTournamentBracket(cur);
-      if (lastState && lastRep) {
-        applySimulatedFinalState(
-          lastParts,
-          lastState,
-          lastRep,
-          lastCfg,
-          lastMatchId,
-          'トーナメントの全未消化試合を高速シミュレートしました'
-        );
-      }
-      return;
-    }
 
-    if (config.format === 'league' && leagueData) {
-      let lastRep: ReturnType<typeof buildMatchReport> | null = null;
-      let lastState: BattleState | null = null;
-      let lastParts: BattlefieldParticipant[] = [];
-      let lastCfg = config;
-      let lastMatchId: string | null = null;
-      const updatedMatches: LeagueMatch[] = [];
-      for (const m of leagueData.matches) {
-        if (m.report) {
-          updatedMatches.push(m);
-          continue;
+      setBatchSimProgress({ done: 0, total: totalTodo });
+
+      const stepChunk = () => {
+        if (batchSimCancelRef.current) {
+          setBatchSimProgress(null);
+          showToast('高速シミュレートを中断しました');
+          return;
         }
-        const uA = leagueData.units.find((u) => u.unitId === m.unitAId);
-        const uB = leagueData.units.find((u) => u.unitId === m.unitBId);
-        if (!uA || !uB) {
-          updatedMatches.push(m);
-          continue;
-        }
-        let curMatch: LeagueMatch = m;
-        let gameGuard = 0;
-        while (!curMatch.report && gameGuard < 12) {
-          gameGuard += 1;
+        let inChunk = 0;
+        while (inChunk < CHUNK_MATCHES && safety < 2048) {
+          safety += 1;
+          const nextM = cur.rounds.flat().find((m) => !m.winnerUnitId && m.unitAId && m.unitBId);
+          if (!nextM) break;
+          const uA = cur.units.find((u) => u.unitId === nextM.unitAId);
+          const uB = cur.units.find((u) => u.unitId === nextM.unitBId);
+          if (!uA || !uB) break;
           const parts = buildParticipantsFromUnitPair(uA, uB);
-          const gameIdx = curMatch.gameReports?.length ?? 0;
+          const gameIdx = nextM.gameReports?.length ?? 0;
           const matchCfg = resolveMatchConfigForGame(config, gameIdx);
           const sim = simulateMatchHeadless(parts, matchCfg);
           const winId =
@@ -1156,34 +1079,136 @@ export const BattlefieldApp: React.FC = () => {
               : sim.report.winnerTeamId === 'unit_B'
                 ? uB.unitId
                 : null;
-          const nextList = applyLeagueGameResult(
-            [curMatch],
-            curMatch.matchId,
+          const prevWinner = nextM.winnerUnitId;
+          cur = applyTournamentGameResult(
+            cur,
+            nextM.matchId,
             winId,
             sim.report,
             sim.report.winType === 'draw',
             seriesBestOf
           );
-          curMatch = nextList[0];
+          const nowWinner = cur.rounds.flat().find((m) => m.matchId === nextM.matchId)?.winnerUnitId;
+          if (!prevWinner && nowWinner) {
+            doneCount += 1;
+            inChunk += 1;
+          }
           lastRep = sim.report;
           lastState = sim.state;
           lastParts = parts;
           lastCfg = matchCfg;
-          lastMatchId = curMatch.matchId;
+          lastMatchId = nextM.matchId;
         }
-        updatedMatches.push(curMatch);
-      }
-      setLeagueData({ units: leagueData.units, matches: updatedMatches });
-      if (lastState && lastRep) {
-        applySimulatedFinalState(
-          lastParts,
-          lastState,
-          lastRep,
-          lastCfg,
-          lastMatchId,
-          'リーグ戦の全未消化試合を高速シミュレートしました'
-        );
-      }
+
+        setTournamentBracket(cur);
+        const remaining = cur.rounds.flat().filter((m) => !m.winnerUnitId && m.unitAId && m.unitBId);
+        if (remaining.length > 0 && safety < 2048) {
+          setBatchSimProgress({ done: Math.min(doneCount, totalTodo), total: totalTodo });
+          window.setTimeout(stepChunk, 0);
+        } else if (lastState && lastRep) {
+          applySimulatedFinalState(
+            lastParts,
+            lastState,
+            lastRep,
+            lastCfg,
+            lastMatchId,
+            'トーナメントの全未消化試合を高速シミュレートしました'
+          );
+        } else {
+          setBatchSimProgress(null);
+        }
+      };
+
+      window.setTimeout(stepChunk, 0);
+      return;
+    }
+
+    if (config.format === 'league' && leagueData) {
+      const updatedMatches = [...leagueData.matches];
+      const totalTodo = Math.max(1, updatedMatches.filter((m) => !m.report).length);
+      let cursorIdx = 0;
+      let doneCount = 0;
+      let lastRep: ReturnType<typeof buildMatchReport> | null = null;
+      let lastState: BattleState | null = null;
+      let lastParts: BattlefieldParticipant[] = [];
+      let lastCfg = config;
+      let lastMatchId: string | null = null;
+
+      setBatchSimProgress({ done: 0, total: totalTodo });
+
+      const stepChunk = () => {
+        if (batchSimCancelRef.current) {
+          setBatchSimProgress(null);
+          showToast('高速シミュレートを中断しました');
+          return;
+        }
+        let inChunk = 0;
+        while (cursorIdx < updatedMatches.length && inChunk < CHUNK_MATCHES) {
+          const m = updatedMatches[cursorIdx];
+          if (m.report) {
+            cursorIdx += 1;
+            continue;
+          }
+          const uA = leagueData.units.find((u) => u.unitId === m.unitAId);
+          const uB = leagueData.units.find((u) => u.unitId === m.unitBId);
+          if (!uA || !uB) {
+            cursorIdx += 1;
+            continue;
+          }
+          let curMatch: LeagueMatch = m;
+          let gameGuard = 0;
+          while (!curMatch.report && gameGuard < 12) {
+            gameGuard += 1;
+            const parts = buildParticipantsFromUnitPair(uA, uB);
+            const gameIdx = curMatch.gameReports?.length ?? 0;
+            const matchCfg = resolveMatchConfigForGame(config, gameIdx);
+            const sim = simulateMatchHeadless(parts, matchCfg);
+            const winId =
+              sim.report.winnerTeamId === 'unit_A'
+                ? uA.unitId
+                : sim.report.winnerTeamId === 'unit_B'
+                  ? uB.unitId
+                  : null;
+            const nextList = applyLeagueGameResult(
+              [curMatch],
+              curMatch.matchId,
+              winId,
+              sim.report,
+              sim.report.winType === 'draw',
+              seriesBestOf
+            );
+            curMatch = nextList[0];
+            lastRep = sim.report;
+            lastState = sim.state;
+            lastParts = parts;
+            lastCfg = matchCfg;
+            lastMatchId = curMatch.matchId;
+          }
+          updatedMatches[cursorIdx] = curMatch;
+          cursorIdx += 1;
+          doneCount += 1;
+          inChunk += 1;
+        }
+
+        setLeagueData({ units: leagueData.units, matches: [...updatedMatches] });
+        if (cursorIdx < updatedMatches.length) {
+          setBatchSimProgress({ done: Math.min(doneCount, totalTodo), total: totalTodo });
+          window.setTimeout(stepChunk, 0);
+        } else if (lastState && lastRep) {
+          applySimulatedFinalState(
+            lastParts,
+            lastState,
+            lastRep,
+            lastCfg,
+            lastMatchId,
+            'リーグ戦の全未消化試合を高速シミュレートしました'
+          );
+        } else {
+          setBatchSimProgress(null);
+        }
+      };
+
+      window.setTimeout(stepChunk, 0);
     }
   };
 
@@ -1226,11 +1251,40 @@ export const BattlefieldApp: React.FC = () => {
   const handleImportShareCode = () => {
     const trimmed = shareCodeInput.trim();
     if (!trimmed) return;
+    const bulk = extractShareCodesFromText(trimmed);
+    if (bulk.rules.length > 0) {
+      handleApplyRulePackage(bulk.rules[0]);
+      setShareCodeInput('');
+      return;
+    }
+    if (bulk.replays.length > 0) {
+      handleStartReplay(bulk.replays[0]);
+      setShareCodeInput('');
+      return;
+    }
+    if (bulk.tanks.length >= 2) {
+      const added = bulk.tanks.map((cand, idx) => {
+        const entry = createRosterEntryFromBlueprint(cand.blueprint, 'シェアコード');
+        const resolvedTeam = sanitizeTeamLabel(cand.teamName);
+        if (resolvedTeam) entry.teamName = resolvedTeam;
+        entry.teamSlot = (roster.length + idx) % 2;
+        return entry;
+      });
+      const nextRoster = sortRosterEntries(disambiguateRosterPlayerNames([...roster, ...added]));
+      setRoster(nextRoster);
+      setShareCodeInput('');
+      setImportNotice({ type: 'ok', text: `${added.length}機の戦車をまとめて追加しました` });
+      rebuildFormatAndMatch(nextRoster, config);
+      return;
+    }
+
     const res = parseImportedTankContent(trimmed, 'シェアコード');
     if (!res.ok) {
       setImportNotice({ type: 'err', text: res.error });
       return;
     }
+    const candTeam = bulk.tanks[0]?.teamName;
+    if (candTeam) res.entry.teamName = candTeam;
     res.entry.teamSlot = roster.length % 2;
     const nextRoster = sortRosterEntries(disambiguateRosterPlayerNames([...roster, res.entry]));
     const addedEntry = nextRoster.find((e) => e.entryId === res.entry.entryId) ?? res.entry;
@@ -1266,7 +1320,9 @@ export const BattlefieldApp: React.FC = () => {
 
   const handleUpdateEntry = (
     entryId: string,
-    patch: Partial<Pick<BattlefieldRosterEntry, 'playerName' | 'machineName' | 'enabled' | 'teamSlot'>>
+    patch: Partial<
+      Pick<BattlefieldRosterEntry, 'playerName' | 'machineName' | 'enabled' | 'teamSlot' | 'teamName'>
+    >
   ) => {
     const mapped = roster.map((e) => {
       if (e.entryId !== entryId) return e;
@@ -1290,9 +1346,17 @@ export const BattlefieldApp: React.FC = () => {
   };
 
   const handleCommitRosterSort = () => {
-    const sorted = sortRosterEntries(disambiguateRosterPlayerNames(roster));
+    const normalized = roster.map((e) => {
+      const cleanTeam = sanitizeTeamLabel(e.teamName);
+      if (cleanTeam === e.teamName) return e;
+      const next = { ...e };
+      if (cleanTeam) next.teamName = cleanTeam;
+      else delete next.teamName;
+      return next;
+    });
+    const sorted = sortRosterEntries(disambiguateRosterPlayerNames(normalized));
     setRoster(sorted);
-    if (!isPlaying) {
+    if (!isPlaying && !activeReplayPack) {
       rebuildFormatAndMatch(sorted, config);
     }
   };
@@ -1329,6 +1393,12 @@ export const BattlefieldApp: React.FC = () => {
 
   const handleShuffleOrder = () => {
     if (roster.length < 2) return;
+    if (config.format === 'tournament' || config.format === 'league') {
+      // Preserve fixed teamName pairs while shuffling seeding/bracket placement and auto pools
+      rebuildFormatAndMatch(roster, config, { shuffleUnits: true });
+      showToast('固定チームを維持したまま対戦組合せをシャッフルしました');
+      return;
+    }
     const shuffled = shuffleCompetitionRoster(roster);
     setRoster(shuffled);
     rebuildFormatAndMatch(shuffled, config);
@@ -1358,6 +1428,200 @@ export const BattlefieldApp: React.FC = () => {
     setRecentPlayedEntryIds(new Set());
     rebuildFormatAndMatch(nextRoster, config);
     showToast(`全 ${nextRoster.length}機を有効化しました`);
+  };
+
+  const rosterPoolSummary = useMemo(
+    () => buildCompetitionUnits(roster, config),
+    [roster, config]
+  );
+
+  const filteredRoster = useMemo(() => {
+    const q = rosterFilter.trim().toLowerCase();
+    if (!q) return roster;
+    return roster.filter(
+      (e) =>
+        e.playerName.toLowerCase().includes(q) ||
+        e.machineName.toLowerCase().includes(q) ||
+        (e.teamName ?? '').toLowerCase().includes(q)
+    );
+  }, [roster, rosterFilter]);
+
+  const bulkAnalysis = useMemo(() => {
+    const raw = extractShareCodesFromText(bulkImportText);
+    const dedup = deduplicateExtractedTanks(raw.tanks, bulkDedupStrategy);
+    return {
+      ...raw,
+      keptTanks: dedup.kept,
+      supersededCount: dedup.supersededCount,
+    };
+  }, [bulkImportText, bulkDedupStrategy]);
+
+  const handleApplyRulePackage = (pkg: RulePackage) => {
+    setActiveReplayPack(null);
+    const nextCfg: BattlefieldConfig = {
+      ...DEFAULT_BATTLEFIELD_CONFIG,
+      ...pkg.rule,
+    };
+    setConfig(nextCfg);
+    rebuildFormatAndMatch(roster, nextCfg);
+    setShowRuleImportModal(false);
+    setShowBulkImportModal(false);
+    setRuleCodeInput('');
+    setRuleCodeError(null);
+    showToast(`大会ルール「${pkg.title}」を適用しました`);
+  };
+
+  const handleStartReplay = (pkg: ReplayPackage) => {
+    batchSimCancelRef.current = true;
+    setBatchSimProgress(null);
+    clearAutoTimer();
+    clearResultModalTimer();
+    goalPauseUntilRef.current = 0;
+    const replayParts = buildParticipantsFromReplay(pkg);
+    const replayCfg: BattlefieldConfig = {
+      ...DEFAULT_BATTLEFIELD_CONFIG,
+      ...pkg.rule,
+    };
+    const nextState = createBattlefieldMatchState(replayParts, replayCfg, pkg.matchSeed);
+    setActiveReplayPack(pkg);
+    setActiveMatchConfig(replayCfg);
+    setActiveParticipants(replayParts);
+    setMatchNotice(null);
+    setLatestReport(null);
+    setShowResultModal(false);
+    setVsBannerDismissed(false);
+    recordedFinishRef.current = false;
+    setFocusTankId(null);
+    resetCommentary(nextState, replayCfg);
+    setBattleState(nextState);
+    setIsPlaying(true);
+    setShowReplayModal(false);
+    setShowBulkImportModal(false);
+    setReplayInputError(null);
+    showToast(`🎬 リプレイ「${pkg.title}」を再生します`);
+  };
+
+  const handleExitReplayMode = () => {
+    clearAutoTimer();
+    clearResultModalTimer();
+    goalPauseUntilRef.current = 0;
+    setIsPlaying(false);
+    setActiveReplayPack(null);
+    setLatestReport(null);
+    setShowResultModal(false);
+    recordedFinishRef.current = false;
+
+    if (config.format === 'tournament' && tournamentBracket) {
+      const allM = tournamentBracket.rounds.flat();
+      const targetM =
+        allM.find((m) => m.matchId === activeMatchId && m.unitAId && m.unitBId && !m.isBye) ??
+        allM.find((m) => !m.winnerUnitId && m.unitAId && m.unitBId && !m.isBye) ??
+        allM.find((m) => m.unitAId && m.unitBId && !m.isBye);
+      if (targetM) {
+        const uA = tournamentBracket.units.find((u) => u.unitId === targetM.unitAId);
+        const uB = tournamentBracket.units.find((u) => u.unitId === targetM.unitBId);
+        if (uA && uB) {
+          loadCompetitionMatchIntoArena(
+            targetM.matchId,
+            uA,
+            uB,
+            config,
+            false,
+            targetM.gameReports?.length ?? 0
+          );
+          return;
+        }
+      }
+    } else if (config.format === 'league' && leagueData) {
+      const targetM =
+        leagueData.matches.find((m) => m.matchId === activeMatchId) ??
+        leagueData.matches.find((m) => !m.report) ??
+        leagueData.matches[0];
+      if (targetM) {
+        const uA = leagueData.units.find((u) => u.unitId === targetM.unitAId);
+        const uB = leagueData.units.find((u) => u.unitId === targetM.unitBId);
+        if (uA && uB) {
+          loadCompetitionMatchIntoArena(
+            targetM.matchId,
+            uA,
+            uB,
+            config,
+            false,
+            targetM.gameReports?.length ?? 0
+          );
+          return;
+        }
+      }
+    }
+    loadSingleMatch(roster, config, false);
+  };
+
+  const handleCommitBulkImport = () => {
+    const selected = bulkAnalysis.keptTanks.filter(
+      (cand) => !bulkExcludedOrders.has(cand.orderIndex)
+    );
+    if (selected.length === 0) return;
+
+    let baseRoster = [...roster];
+    let updatedCount = 0;
+    if (bulkReplaceExisting) {
+      const incomingKeys = new Set<string>();
+      for (const cand of selected) {
+        const uuid = cand.blueprint.authorUuid?.trim().toLowerCase();
+        if (!uuid) continue;
+        incomingKeys.add(
+          bulkDedupStrategy === 'by_author'
+            ? uuid
+            : `${uuid}::${cand.blueprint.name.trim().toLowerCase()}`
+        );
+      }
+      if (incomingKeys.size > 0) {
+        const filtered = baseRoster.filter((existing) => {
+          const uuid = existing.blueprint.authorUuid?.trim().toLowerCase();
+          if (!uuid) return true;
+          const k =
+            bulkDedupStrategy === 'by_author'
+              ? uuid
+              : `${uuid}::${existing.machineName.trim().toLowerCase()}`;
+          return !incomingKeys.has(k);
+        });
+        updatedCount = baseRoster.length - filtered.length;
+        baseRoster = filtered;
+      }
+    }
+
+    const distinctTeams: string[] = [];
+    const newEntries: BattlefieldRosterEntry[] = selected.map((cand, idx) => {
+      const rawTeam =
+        cand.orderIndex in bulkTeamOverrides ? bulkTeamOverrides[cand.orderIndex] : cand.teamName;
+      const cleanTeam = sanitizeTeamLabel(rawTeam);
+      if (cleanTeam && !distinctTeams.includes(cleanTeam)) {
+        distinctTeams.push(cleanTeam);
+      }
+      const entry = createRosterEntryFromBlueprint(cand.blueprint, '一括取込', false);
+      if (cleanTeam) {
+        entry.teamName = cleanTeam;
+        entry.teamSlot = distinctTeams.indexOf(cleanTeam) % 4;
+      } else {
+        entry.teamSlot = (baseRoster.length + idx) % 2;
+      }
+      return entry;
+    });
+
+    const nextRoster = sortRosterEntries(
+      disambiguateRosterPlayerNames([...baseRoster, ...newEntries])
+    );
+    setRoster(nextRoster);
+    setActiveReplayPack(null);
+    rebuildFormatAndMatch(nextRoster, config);
+    setShowBulkImportModal(false);
+    setBulkImportText('');
+    setBulkExcludedOrders(new Set());
+    setBulkTeamOverrides({});
+    setImportNotice({
+      type: 'ok',
+      text: `${newEntries.length}機を一括エントリーしました${updatedCount > 0 ? `（既存 ${updatedCount}件を最新版で更新）` : ''}`,
+    });
   };
 
   const handleCopyText = async (text: string, label: string) => {
@@ -1449,6 +1713,26 @@ export const BattlefieldApp: React.FC = () => {
     battleState.status,
   ]);
 
+  const currentMatchReplayPkg = useMemo<ReplayPackage | null>(() => {
+    if (!latestReport || battleState.matchSeed === undefined || activeParticipants.length === 0) {
+      return null;
+    }
+    return buildReplayPackageFromMatch({
+      participants: activeParticipants,
+      config: activeMatchConfig,
+      matchSeed: battleState.matchSeed,
+      title: activeReplayPack?.title ?? currentActiveTeamLabel,
+    });
+  }, [latestReport, battleState.matchSeed, activeParticipants, activeMatchConfig, activeReplayPack, currentActiveTeamLabel]);
+
+  const currentReplayCard = useMemo(() => {
+    if (!currentMatchReplayPkg) return null;
+    const summaryText = latestReport
+      ? formatMatchReportText(latestReport, latestMatchSummary)
+      : undefined;
+    return formatReplayCardText(currentMatchReplayPkg, { summaryText, format: 'chat' });
+  }, [currentMatchReplayPkg, latestReport, latestMatchSummary]);
+
   const activeCompetitionCard = useMemo(() => {
     if (config.format === 'tournament' && tournamentBracket && activeMatchId) {
       const m = tournamentBracket.rounds.flat().find((x) => x.matchId === activeMatchId);
@@ -1528,7 +1812,12 @@ export const BattlefieldApp: React.FC = () => {
     setShowResultModal(false);
     setVsBannerDismissed(false);
     setIsPlaying(false);
-    const nextState = createBattlefieldMatchState(activeParticipants, activeMatchConfig);
+    const seedOverride = activeReplayPack ? activeReplayPack.matchSeed : undefined;
+    const nextState = createBattlefieldMatchState(
+      activeParticipants,
+      activeMatchConfig,
+      seedOverride
+    );
     resetCommentary(nextState, activeMatchConfig);
     setBattleState(nextState);
   };
@@ -1664,6 +1953,17 @@ export const BattlefieldApp: React.FC = () => {
           <button
             type="button"
             className="mini-btn"
+            onClick={() => {
+              setReplayInputError(null);
+              setShowReplayModal(true);
+            }}
+            title="リプレイコード (VSM2-) または .vsreplay.json を読み込んで観戦します"
+          >
+            <Film size={14} /> リプレイ観戦
+          </button>
+          <button
+            type="button"
+            className="mini-btn"
             onClick={() => setSetupCollapsed((v) => !v)}
             title="設定・エントリーパネルの表示を切り替え（プロジェクター観戦向け）"
           >
@@ -1684,6 +1984,34 @@ export const BattlefieldApp: React.FC = () => {
               <div className="bf-card-header">
                 <h2>⚙ ルール・レギュレーション設定</h2>
                 <div className="bf-card-header-actions">
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => {
+                      const card = formatRuleCardText({
+                        kind: 'rule',
+                        version: 2,
+                        gameVersion: CURRENT_GAME_VERSION,
+                        title: `${currentRuleSpec?.shortLabel ?? config.ruleId} 大会ルール`,
+                        rule: normalizeShareRuleConfig(config),
+                      });
+                      void handleCopyText(card, '大会ルール配布コード (VSR2)');
+                    }}
+                    title="現在のルール・マップ設定を生徒用配布コード (VSR2-) としてコピーします"
+                  >
+                    <Copy size={12} /> ルール配布
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => {
+                      setRuleCodeError(null);
+                      setShowRuleImportModal(true);
+                    }}
+                    title="VSR2- ルールコードを読み込んで適用します"
+                  >
+                    <Download size={12} /> ルール読込
+                  </button>
                   <button
                     type="button"
                     className="mini-btn"
@@ -1821,6 +2149,44 @@ export const BattlefieldApp: React.FC = () => {
                         <option value="bo3">2本先取 (Bo3)</option>
                       </select>
                     </label>
+
+                    {(config.teamUnitSize === 2 || config.cpuRegulation === 'pair_6x6_4x4') && (
+                      <label className="bf-field">
+                        <span>ペア編成方式</span>
+                        <select
+                          value={config.pairMatchingMode ?? 'hybrid'}
+                          onChange={(e) =>
+                            updateConfigField(
+                              'pairMatchingMode',
+                              e.target.value as PairMatchingMode
+                            )
+                          }
+                        >
+                          <option value="hybrid">固定ペア＋ソロ自動補完</option>
+                          <option value="fixed_only">事前固定チームのみ</option>
+                          <option value="auto_random">全員ランダム即席ペア</option>
+                        </select>
+                      </label>
+                    )}
+
+                    {config.format === 'league' && (
+                      <label className="bf-field">
+                        <span>リーグ試合数</span>
+                        <select
+                          value={config.leagueMaxRounds ?? 0}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            updateConfigField('leagueMaxRounds', val > 0 ? val : undefined);
+                          }}
+                        >
+                          <option value={0}>全総当たり</option>
+                          <option value={3}>短縮 (各最大3戦)</option>
+                          <option value={5}>短縮 (各最大5戦)</option>
+                          <option value={7}>短縮 (各最大7戦)</option>
+                          <option value={10}>短縮 (各最大10戦)</option>
+                        </select>
+                      </label>
+                    )}
                   </>
                 )}
 
@@ -1974,18 +2340,32 @@ export const BattlefieldApp: React.FC = () => {
             {/* Roster Import & Player Assignment Card */}
             <section className="bf-card bf-roster-card">
               <div className="bf-card-header">
-                <h2>🚩 戦車エントリー＆Player割当 ({roster.length}機)</h2>
-                <button
-                  type="button"
-                  className="mini-btn danger"
-                  onClick={() => {
-                    setRoster([]);
-                    setRecentPlayedEntryIds(new Set());
-                    rebuildFormatAndMatch([], config);
-                  }}
-                >
-                  <Trash2 size={12} /> 全クリア
-                </button>
+                <h2>🚩 戦車エントリー＆チーム編成 ({roster.length}機)</h2>
+                <div className="bf-card-header-actions">
+                  <button
+                    type="button"
+                    className="mini-btn active"
+                    onClick={() => {
+                      setBulkExcludedOrders(new Set());
+                      setBulkTeamOverrides({});
+                      setShowBulkImportModal(true);
+                    }}
+                    title="Slack / Teams / メールの提出スレッド全文を貼り付けて一括取り込みします"
+                  >
+                    <ClipboardList size={12} /> テキスト一括取込
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn danger"
+                    onClick={() => {
+                      setRoster([]);
+                      setRecentPlayedEntryIds(new Set());
+                      rebuildFormatAndMatch([], config);
+                    }}
+                  >
+                    <Trash2 size={12} /> 全クリア
+                  </button>
+                </div>
               </div>
 
               <div
@@ -2022,7 +2402,7 @@ export const BattlefieldApp: React.FC = () => {
               <div className="bf-share-row">
                 <input
                   type="text"
-                  placeholder="VST1-... シェアコードを貼り付けて追加"
+                  placeholder="VST2- / VST2B- / VST1- / VSR2- コードを貼付"
                   value={shareCodeInput}
                   onChange={(e) => setShareCodeInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -2108,13 +2488,41 @@ export const BattlefieldApp: React.FC = () => {
                 <div className={`bf-notice ${importNotice.type}`}>{importNotice.text}</div>
               )}
 
+              {roster.length > 0 && (
+                <div className="bf-pool-summary">
+                  <span>
+                    有効: <strong>{enabledTankCount}</strong> / {roster.length}機
+                    {(config.format === 'tournament' || config.format === 'league') &&
+                      (config.teamUnitSize === 2 || config.cpuRegulation === 'pair_6x6_4x4') && (
+                        <>
+                          {' '}
+                          ｜ 編成:{' '}
+                          <strong>{rosterPoolSummary.units.length}組</strong> (固定
+                          {rosterPoolSummary.fixedPairCount} + 自動{rosterPoolSummary.autoPairCount})
+                        </>
+                      )}
+                  </span>
+                  {roster.length >= 6 && (
+                    <input
+                      type="text"
+                      className="bf-roster-filter"
+                      placeholder="Player / 機体 / チーム絞込..."
+                      value={rosterFilter}
+                      onChange={(e) => setRosterFilter(e.target.value)}
+                    />
+                  )}
+                </div>
+              )}
+
               <div className="bf-roster-list">
                 {roster.length === 0 ? (
                   <div className="bf-empty-msg">
-                    戦車が登録されていません。ファイル読込またはプリセットから追加してください。
+                    戦車が登録されていません。ファイル読込・一括取込・プリセットから追加してください。
                   </div>
+                ) : filteredRoster.length === 0 ? (
+                  <div className="bf-empty-msg">絞り込み条件に一致する機体がありません。</div>
                 ) : (
-                  roster.map((entry) => {
+                  filteredRoster.map((entry) => {
                     const regCheck = validateEntryForRegulation(
                       entry,
                       config.cpuRegulation
@@ -2144,6 +2552,15 @@ export const BattlefieldApp: React.FC = () => {
                               {displayLabel}
                             </strong>
                           </label>
+
+                          {entry.blueprint.battleOnly && (
+                            <span
+                              className="bf-origin-badge locked"
+                              title="対戦専用機体 (VST2B-): コード非公開・対戦のみ許可"
+                            >
+                              <Lock size={10} /> 専用
+                            </span>
+                          )}
 
                           <span
                             className={`bf-origin-badge ${entry.isPreset ? 'preset' : 'user'}`}
@@ -2186,7 +2603,7 @@ export const BattlefieldApp: React.FC = () => {
                           </button>
                         </div>
 
-                        <div className="bf-roster-inputs">
+                        <div className="bf-roster-inputs bf-roster-inputs-3">
                           <label>
                             <span>Player名</span>
                             <input
@@ -2217,6 +2634,22 @@ export const BattlefieldApp: React.FC = () => {
                               }}
                             />
                           </label>
+                          <label>
+                            <span>チーム名</span>
+                            <input
+                              type="text"
+                              maxLength={24}
+                              placeholder="(自動)"
+                              value={entry.teamName ?? ''}
+                              onChange={(e) =>
+                                handleUpdateEntry(entry.entryId, { teamName: e.target.value })
+                              }
+                              onBlur={handleCommitRosterSort}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') handleCommitRosterSort();
+                              }}
+                            />
+                          </label>
                         </div>
                       </div>
                     );
@@ -2229,9 +2662,41 @@ export const BattlefieldApp: React.FC = () => {
 
         {/* Right Arena & Tournament / League Area */}
         <section className="bf-right-panel">
+          {activeReplayPack && (
+            <div className="bf-replay-banner">
+              <div className="bf-replay-banner-info">
+                <Film size={15} />
+                <div>
+                  <strong>🎬 リプレイ観戦中: {activeReplayPack.title}</strong>
+                  <small>
+                    Seed #{activeReplayPack.matchSeed} / 参加 {activeReplayPack.participants.length}機
+                    （元のロスター・大会成績には影響しません）
+                  </small>
+                </div>
+              </div>
+              <div className="bf-replay-banner-actions">
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={() => {
+                    handleReplayCurrentMatch();
+                    setIsPlaying(true);
+                  }}
+                >
+                  <RotateCcw size={12} /> 最初から再生
+                </button>
+                <button type="button" className="mini-btn active" onClick={handleExitReplayMode}>
+                  <X size={12} /> 元の画面に戻る
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="bf-match-banner">
             <div className="bf-match-banner-left">
-              <strong>{currentActiveTeamLabel}</strong>
+              <strong>
+                {activeReplayPack ? `🎬 ${activeReplayPack.title}` : currentActiveTeamLabel}
+              </strong>
               <span className="bf-tag">{currentRuleSpec?.shortLabel}</span>
               <span className="bf-tag">{CPU_REGULATION_SPECS[config.cpuRegulation].label}</span>
               {config.outerWallMode !== 'normal' && (
@@ -3105,17 +3570,33 @@ export const BattlefieldApp: React.FC = () => {
                       <button
                         type="button"
                         className="mini-btn"
+                        disabled={batchSimProgress !== null}
                         onClick={handleSimulateAllRemainingCompetition}
                       >
-                        <Zap size={13} /> 全試合を一括高速シミュレート
+                        <Zap size={13} />{' '}
+                        {batchSimProgress
+                          ? `実行中 (${batchSimProgress.done}/${batchSimProgress.total})`
+                          : '全試合を一括高速シミュレート'}
                       </button>
+                      {batchSimProgress && (
+                        <button
+                          type="button"
+                          className="mini-btn danger"
+                          onClick={() => {
+                            batchSimCancelRef.current = true;
+                          }}
+                        >
+                          中断
+                        </button>
+                      )}
                     </>
                   )}
                   <button
                     type="button"
                     className="mini-btn"
+                    disabled={batchSimProgress !== null}
                     onClick={handleShuffleOrder}
-                    title="出場ユニットの並び順をシャッフルして組合せを再構築"
+                    title="固定ペアを保ったままトーナメント表の組合せをシャッフル"
                   >
                     <Shuffle size={13} /> 組合せシャッフル
                   </button>
@@ -3235,15 +3716,31 @@ export const BattlefieldApp: React.FC = () => {
                       <button
                         type="button"
                         className="mini-btn"
+                        disabled={batchSimProgress !== null}
                         onClick={handleSimulateAllRemainingCompetition}
                       >
-                        <Zap size={13} /> 全試合を一括高速シミュレート
+                        <Zap size={13} />{' '}
+                        {batchSimProgress
+                          ? `実行中 (${batchSimProgress.done}/${batchSimProgress.total})`
+                          : '全試合を一括高速シミュレート'}
                       </button>
+                      {batchSimProgress && (
+                        <button
+                          type="button"
+                          className="mini-btn danger"
+                          onClick={() => {
+                            batchSimCancelRef.current = true;
+                          }}
+                        >
+                          中断
+                        </button>
+                      )}
                     </>
                   )}
                   <button
                     type="button"
                     className="mini-btn"
+                    disabled={batchSimProgress !== null}
                     onClick={handleShuffleOrder}
                     title="出場ユニットの対戦順をシャッフルしてリーグ戦を再構築"
                   >
@@ -3402,7 +3899,36 @@ export const BattlefieldApp: React.FC = () => {
                 >
                   <Copy size={14} /> Excel用 (TSV) コピー
                 </button>
-                {hasMoreCompetitionMatches && (
+                {currentReplayCard && currentMatchReplayPkg && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() =>
+                        void handleCopyText(
+                          currentReplayCard.text,
+                          `リプレイ付き結果 (${currentReplayCard.codeLength}字)`
+                        )
+                      }
+                      title={
+                        currentReplayCard.recommendFile
+                          ? `長文 (${currentReplayCard.codeLength}文字) のため .vsreplay.json 保存を推奨します`
+                          : '試合結果と再現用リプレイコード (VSM2-) をコピーします'
+                      }
+                    >
+                      <Film size={14} /> リプレイ付きコピー
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() => exportReplayJsonFile(currentMatchReplayPkg)}
+                      title=".vsreplay.json ファイルとして保存します"
+                    >
+                      <Download size={14} /> .vsreplay.json
+                    </button>
+                  </>
+                )}
+                {!activeReplayPack && hasMoreCompetitionMatches && (
                   <button
                     type="button"
                     className="btn-primary"
@@ -3421,6 +3947,12 @@ export const BattlefieldApp: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {currentReplayCard?.recommendFile && (
+              <div className="bf-notice warn">
+                🎬 リプレイコードが長文（{currentReplayCard.codeLength}文字）のため、チャット貼付には「.vsreplay.json 保存」の利用をおすすめします。
+              </div>
+            )}
 
             {latestMatchSummary && (
               <div className="bf-result-summary">
@@ -3531,6 +4063,353 @@ export const BattlefieldApp: React.FC = () => {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showBulkImportModal && (
+        <div className="modal-backdrop" onClick={() => setShowBulkImportModal(false)}>
+          <div
+            className="modal-panel modal-wide bf-bulk-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h3>📋 テキスト一括取り込み（Slack / Teams / メール / フォーム対応）</h3>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setShowBulkImportModal(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="modal-content bf-bulk-content">
+              <p className="muted-text">
+                提出スレッドやメール全文・回答一覧をそのまま貼り付けてください。雑談・引用記号（<code>&gt;</code>）・折り返し改行を無視して{' '}
+                <code>VST2-</code> / <code>VST2B-</code> / <code>VSC2-</code> / <code>VST1-</code> とチーム名を自動抽出します（ZIPファイルは未対応）。
+              </p>
+
+              <textarea
+                className="bf-bulk-textarea"
+                rows={7}
+                placeholder="提出メッセージやスレッド全文をここに貼り付け..."
+                value={bulkImportText}
+                onChange={(e) => {
+                  setBulkImportText(e.target.value);
+                  setBulkExcludedOrders(new Set());
+                  setBulkTeamOverrides({});
+                }}
+              />
+
+              <div className="bf-bulk-controls">
+                <label className="bf-inline-select">
+                  <span>再提出の整理:</span>
+                  <select
+                    value={bulkDedupStrategy}
+                    onChange={(e) =>
+                      setBulkDedupStrategy(e.target.value as DeduplicateStrategy)
+                    }
+                  >
+                    <option value="by_author_and_machine">
+                      同一作者＋機体名で最新採用（推奨：前衛/後衛両立）
+                    </option>
+                    <option value="by_author">同一作者につき最新1機のみ採用</option>
+                    <option value="none">すべてそのまま残す</option>
+                  </select>
+                </label>
+
+                <label className="bf-check-inline">
+                  <input
+                    type="checkbox"
+                    checked={bulkReplaceExisting}
+                    onChange={(e) => setBulkReplaceExisting(e.target.checked)}
+                  />
+                  <span>既存ロスターの同作者機体を最新版で上書き</span>
+                </label>
+              </div>
+
+              {bulkAnalysis.rules.length > 0 && (
+                <div className="share-preview-box share-preview-rule">
+                  <div>
+                    <strong>📋 ルール配布コードを検出: {bulkAnalysis.rules[0].title}</strong>
+                    <small>
+                      {bulkAnalysis.rules[0].rule.ruleId} /{' '}
+                      {bulkAnalysis.rules[0].rule.cpuRegulation} /{' '}
+                      {bulkAnalysis.rules[0].rule.arenaSize}
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => handleApplyRulePackage(bulkAnalysis.rules[0])}
+                  >
+                    このルールを先に適用
+                  </button>
+                </div>
+              )}
+
+              {bulkAnalysis.replays.length > 0 && (
+                <div className="share-preview-box">
+                  <div>
+                    <strong>🎬 リプレイコードを検出: {bulkAnalysis.replays[0].title}</strong>
+                    <small>参加 {bulkAnalysis.replays[0].participants.length}機</small>
+                  </div>
+                  <button
+                    type="button"
+                    className="mini-btn active"
+                    onClick={() => handleStartReplay(bulkAnalysis.replays[0])}
+                  >
+                    <Film size={12} /> リプレイを観戦
+                  </button>
+                </div>
+              )}
+
+              {bulkAnalysis.warnings.length > 0 && (
+                <div className="error-box">
+                  <strong>⚠ 読込エラー ({bulkAnalysis.warnings.length}件):</strong>
+                  <ul className="bf-warning-list">
+                    {bulkAnalysis.warnings.map((w, idx) => (
+                      <li key={idx}>
+                        <code>{w.rawSnippet}</code> — {w.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {bulkAnalysis.keptTanks.length > 0 && (
+                <>
+                  <div className="bf-bulk-summary-line">
+                    <strong>
+                      抽出機体: {bulkAnalysis.keptTanks.length}機
+                      {bulkAnalysis.supersededCount > 0
+                        ? `（旧提出 ${bulkAnalysis.supersededCount}件を最新で置換え済み）`
+                        : ''}
+                    </strong>
+                  </div>
+                  <div className="bf-bulk-list">
+                    {bulkAnalysis.keptTanks.map((cand) => {
+                      const included = !bulkExcludedOrders.has(cand.orderIndex);
+                      const tmpEntry = createRosterEntryFromBlueprint(cand.blueprint, '読込');
+                      const reg = validateEntryForRegulation(tmpEntry, config.cpuRegulation);
+                      const teamVal =
+                        cand.orderIndex in bulkTeamOverrides
+                          ? bulkTeamOverrides[cand.orderIndex]
+                          : (cand.teamName ?? '');
+                      return (
+                        <div
+                          key={cand.orderIndex}
+                          className={`bf-bulk-row ${!included ? 'is-muted' : ''}`}
+                        >
+                          <label className="bf-entry-enable">
+                            <input
+                              type="checkbox"
+                              checked={included}
+                              onChange={(e) => {
+                                setBulkExcludedOrders((prev) => {
+                                  const next = new Set(prev);
+                                  if (e.target.checked) next.delete(cand.orderIndex);
+                                  else next.add(cand.orderIndex);
+                                  return next;
+                                });
+                              }}
+                            />
+                            <strong>
+                              {cand.battleOnly ? '🔒 ' : ''}
+                              {cand.blueprint.name}
+                            </strong>
+                            <small>
+                              ({cand.blueprint.author || 'Player'} /{' '}
+                              {cand.blueprint.program.gridSize}×{cand.blueprint.program.gridSize})
+                            </small>
+                          </label>
+
+                          <span className={`bf-reg-badge ${reg.valid ? 'ok' : 'warn'}`}>
+                            {reg.valid ? '✓ 適合' : `⚠ ${reg.reason}`}
+                          </span>
+
+                          <input
+                            type="text"
+                            className="bf-bulk-team-input"
+                            maxLength={24}
+                            placeholder="チーム名(任意)"
+                            value={teamVal}
+                            onChange={(e) =>
+                              setBulkTeamOverrides((prev) => ({
+                                ...prev,
+                                [cand.orderIndex]: e.target.value,
+                              }))
+                            }
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              <div className="bf-bulk-footer">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={
+                    bulkAnalysis.keptTanks.filter((c) => !bulkExcludedOrders.has(c.orderIndex))
+                      .length === 0
+                  }
+                  onClick={handleCommitBulkImport}
+                >
+                  チェックした{' '}
+                  {
+                    bulkAnalysis.keptTanks.filter((c) => !bulkExcludedOrders.has(c.orderIndex))
+                      .length
+                  }{' '}
+                  機を一括エントリー
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setShowBulkImportModal(false)}
+                >
+                  キャンセル
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showRuleImportModal && (
+        <div className="modal-backdrop" onClick={() => setShowRuleImportModal(false)}>
+          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>📋 大会ルールコード (VSR2-) 読み込み</h3>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setShowRuleImportModal(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="modal-content bf-modal-stack">
+              <textarea
+                className="bf-bulk-textarea"
+                rows={4}
+                placeholder=">>>VSR2-...<<< またはルールカード全文を貼り付け"
+                value={ruleCodeInput}
+                onChange={(e) => {
+                  setRuleCodeInput(e.target.value);
+                  setRuleCodeError(null);
+                }}
+              />
+              {ruleCodeError && <div className="error-box">{ruleCodeError}</div>}
+              <div className="share-actions">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={!ruleCodeInput.trim()}
+                  onClick={() => {
+                    try {
+                      const bulk = extractShareCodesFromText(ruleCodeInput);
+                      const pkg =
+                        bulk.rules[0] ?? decodeRuleCode(ruleCodeInput);
+                      handleApplyRulePackage(pkg);
+                    } catch (err) {
+                      setRuleCodeError(
+                        err instanceof Error ? err.message : 'ルールコードの読み込みに失敗しました'
+                      );
+                    }
+                  }}
+                >
+                  このルールをバトルフィールドに適用
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setShowRuleImportModal(false)}
+                >
+                  閉じる
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showReplayModal && (
+        <div className="modal-backdrop" onClick={() => setShowReplayModal(false)}>
+          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>🎬 リプレイ観戦 (VSM2- / .vsreplay.json)</h3>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setShowReplayModal(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="modal-content bf-modal-stack">
+              <p className="muted-text">
+                リプレイコード (<code>VSM2-</code>) を貼り付けるか、<code>.vsreplay.json</code> ファイルを選択してください。現在のロスターや大会進行は保持されます。
+              </p>
+              <textarea
+                className="bf-bulk-textarea"
+                rows={4}
+                placeholder=">>>VSM2-...<<< または試合結果テキスト全文を貼り付け"
+                value={replayInputText}
+                onChange={(e) => {
+                  setReplayInputText(e.target.value);
+                  setReplayInputError(null);
+                }}
+              />
+              {replayInputError && <div className="error-box">{replayInputError}</div>}
+              <div className="share-actions">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={!replayInputText.trim()}
+                  onClick={() => {
+                    try {
+                      const bulk = extractShareCodesFromText(replayInputText);
+                      const pkg = bulk.replays[0] ?? parseReplayFileText(replayInputText);
+                      setReplayInputText('');
+                      handleStartReplay(pkg);
+                    } catch (err) {
+                      setReplayInputError(
+                        err instanceof Error ? err.message : 'リプレイデータの解析に失敗しました'
+                      );
+                    }
+                  }}
+                >
+                  <Film size={14} /> 貼り付けたリプレイを再生
+                </button>
+                <label className="btn-secondary file-label">
+                  <Upload size={14} /> .vsreplay.json ファイルを開く
+                  <input
+                    ref={replayFileInputRef}
+                    type="file"
+                    accept=".json,.vsreplay.json,.txt"
+                    hidden
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
+                      try {
+                        const txt = await f.text();
+                        const bulk = extractShareCodesFromText(txt);
+                        const pkg = bulk.replays[0] ?? parseReplayFileText(txt);
+                        handleStartReplay(pkg);
+                      } catch (err) {
+                        setReplayInputError(
+                          err instanceof Error ? err.message : 'ファイル読込に失敗しました'
+                        );
+                      }
+                    }}
+                  />
+                </label>
+              </div>
             </div>
           </div>
         </div>

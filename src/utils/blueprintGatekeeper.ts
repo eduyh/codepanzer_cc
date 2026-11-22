@@ -103,6 +103,10 @@ export function validateAndRepairBlueprint(input: TankBlueprint): GatekeeperResu
     }
   }
 
+  if (input.battleOnly === true) {
+    bp.battleOnly = true;
+  }
+
   // 1. Assembly validation & repair
   const assembly = bp.assembly ?? {
     chassis: 'standard',

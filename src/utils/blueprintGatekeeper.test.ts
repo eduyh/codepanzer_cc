@@ -101,9 +101,9 @@ describe('blueprintGatekeeper', () => {
     });
   });
 
-  it('validates all tanks/*.vstank.json files with zero repairs needed', () => {
+  it('validates all tanks_sample/*.vstank.json files with zero repairs needed', () => {
     // @ts-expect-error Vite macro transformed at test/build time
-    const tankModules = import.meta.glob('../../tanks/*.json', { eager: true });
+    const tankModules = import.meta.glob('../../tanks_sample/*.json', { eager: true });
     const entries = Object.entries(tankModules);
     expect(entries.length).toBeGreaterThan(0);
 

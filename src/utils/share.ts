@@ -32,6 +32,18 @@ import {
   STANDARD_SETUP,
   validateGridBlockFit,
 } from './codeParser';
+import {
+  CHALLENGE_CODE_PREFIX,
+  decodeChallengeCode,
+  decodeReplayCode,
+  decodeRuleCode,
+  decodeShareCodeV2,
+  REPLAY_CODE_PREFIX,
+  RULE_CODE_PREFIX,
+  sanitizeWrappedCode,
+  SHARE_V2_BATTLE_ONLY_PREFIX,
+  SHARE_V2_PREFIX,
+} from './shareV2';
 
 const SHARE_PREFIX = 'VST1-';
 export const ENV_DUMP_PREFIX = 'VSE1-';
@@ -237,6 +249,7 @@ export function validateAndNormalizeBlueprint(raw: unknown): TankBlueprint {
     name: sanitizeTankName(obj.name),
     ...(cleanAuthor ? { author: cleanAuthor } : {}),
     ...(cleanUuid ? { authorUuid: cleanUuid } : {}),
+    ...(obj.battleOnly === true ? { battleOnly: true } : {}),
     color: normalizedColor,
     assembly: {
       chassis: normalizedChassis,
@@ -292,15 +305,37 @@ export function encodeShareCode(blueprint: TankBlueprint): string {
 
 export function decodeShareCode(rawCode: string): TankBlueprint {
   const trimmed = rawCode.trim();
-  if (!trimmed.startsWith(SHARE_PREFIX)) {
+  const unwrapped = sanitizeWrappedCode(trimmed);
+
+  if (
+    unwrapped.startsWith(SHARE_V2_PREFIX) ||
+    unwrapped.startsWith(SHARE_V2_BATTLE_ONLY_PREFIX)
+  ) {
+    return decodeShareCodeV2(unwrapped);
+  }
+  if (unwrapped.startsWith(CHALLENGE_CODE_PREFIX)) {
+    const pkg = decodeChallengeCode(unwrapped);
+    return pkg.challengers[0];
+  }
+  if (unwrapped.startsWith(RULE_CODE_PREFIX)) {
+    decodeRuleCode(unwrapped);
+    throw new Error('これはルール配布コード (VSR2-) です。ルール設定から読み込んでください');
+  }
+  if (unwrapped.startsWith(REPLAY_CODE_PREFIX)) {
+    decodeReplayCode(unwrapped);
+    throw new Error('これは試合リプレイコード (VSM2-) です。リプレイ読込から開いてください');
+  }
+
+  const candidateV1 = unwrapped.startsWith(SHARE_PREFIX) ? unwrapped : trimmed;
+  if (!candidateV1.startsWith(SHARE_PREFIX)) {
     // Also allow raw JSON paste
     if (trimmed.startsWith('{')) {
       return validateAndNormalizeBlueprint(JSON.parse(trimmed));
     }
-    throw new Error('シェアコードは "VST1-" で始まる必要があります');
+    throw new Error('シェアコードは "VST2-" / "VST2B-" / "VST1-" で始まる必要があります');
   }
 
-  const encoded = trimmed.slice(SHARE_PREFIX.length);
+  const encoded = candidateV1.slice(SHARE_PREFIX.length);
   const jsonStr = fromBase64Url(encoded);
   const payload = JSON.parse(jsonStr) as CompactBlueprintPayload;
   if (
@@ -907,9 +942,24 @@ export function decodeUserEnvironmentDump(rawText: string): UserEnvironmentDump 
   if (!trimmed) {
     throw new Error('復元するダンプコードまたはJSONを入力してください');
   }
-  if (trimmed.startsWith(SHARE_PREFIX)) {
+  const unwrapped = sanitizeWrappedCode(trimmed);
+  if (
+    trimmed.startsWith(SHARE_PREFIX) ||
+    unwrapped.startsWith(SHARE_PREFIX) ||
+    unwrapped.startsWith(SHARE_V2_PREFIX) ||
+    unwrapped.startsWith(SHARE_V2_BATTLE_ONLY_PREFIX)
+  ) {
     throw new Error(
-      'これは単機シェアコード (VST1-) です。機体の読み込みは「共有・読込」から行ってください'
+      'これは単機シェアコード (VST1- / VST2-) です。機体の読み込みは「共有・読込」から行ってください'
+    );
+  }
+  if (
+    unwrapped.startsWith(RULE_CODE_PREFIX) ||
+    unwrapped.startsWith(CHALLENGE_CODE_PREFIX) ||
+    unwrapped.startsWith(REPLAY_CODE_PREFIX)
+  ) {
+    throw new Error(
+      'これは対戦パッケージコード (VSR2- / VSC2- / VSM2-) です。開発画面またはバトルフィールドから読み込んでください'
     );
   }
   if (trimmed.startsWith(ENV_DUMP_PREFIX)) {
@@ -1290,4 +1340,6 @@ export function verifyDailyUnlockCode(input: string, now: Date = new Date()): bo
   if (!/^\d{4}$/.test(cleaned)) return false;
   return cleaned === getExpectedDailyUnlockCode(now);
 }
+
+export * from './shareV2';
 

@@ -51,6 +51,11 @@ import {
   TUTORIAL_STAGES,
 } from './data/presets';
 import {
+  generateBattlefieldZones,
+  GRAVITY_PRESET_SPECS,
+  SANDSTORM_PRESET_SPECS,
+} from './engine/battlefield';
+import {
   ARENA_SIZE_SPECS,
   cloneBattleStateForStep,
   createBattleState,
@@ -61,6 +66,7 @@ import {
   ArenaSizeId,
   BattleState,
   CameraMode,
+  ChallengePackage,
   ChassisId,
   ChipProgram,
   ClearUnitId,
@@ -69,6 +75,8 @@ import {
   ObstacleMode,
   RadarId,
   LearningMission,
+  RulePackage,
+  ShareRuleConfig,
   StageClearTelemetry,
   SubWeaponId,
   TankBlueprint,
@@ -93,10 +101,12 @@ import {
   applyUserEnvironmentDump,
   buildUnitClearCode,
   buildUserEnvironmentDump,
+  checkBlueprintAgainstRule,
   decodeShareCode,
   encodeUserEnvironmentDump,
   exportUserEnvironmentFile,
   extractEnemyFromUrl,
+  extractShareCodesFromText,
   loadClearTelemetry,
   loadLearningAttempts,
   loadLearningClears,
@@ -107,6 +117,7 @@ import {
   markLearningModelAnswerOpened,
   markTutorialCleared,
   MIN_BLOCKS_FOR_FAILURE_ATTEMPT,
+  normalizeShareRuleConfig,
   recordLearningFailedAttempt,
   recordStageClearTelemetry,
   REQUIRED_DISTINCT_FAILURES_FOR_MODEL_ANSWER,
@@ -243,6 +254,9 @@ export function App() {
   const [mapSeed, setMapSeed] = useState<number>(-1);
   const [freeTeamBattle, setFreeTeamBattle] = useState<boolean>(false);
   const [freeEnableDataLink, setFreeEnableDataLink] = useState<boolean>(false);
+  const [appliedRulePack, setAppliedRulePack] = useState<RulePackage | null>(null);
+  const [activeChallengePack, setActiveChallengePack] = useState<ChallengePackage | null>(null);
+  const [freeMatchSeed, setFreeMatchSeed] = useState<number | undefined>(undefined);
   const enemyFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeLearningMission = LEARNING_MISSIONS[learningIndex];
@@ -255,6 +269,23 @@ export function App() {
   );
 
   const freeEnemyBp = freeEnemies[0] ?? ENEMY_DUMMY;
+  const activeFreeRule = appliedRulePack?.rule ?? null;
+  const currentTestRule = useMemo<ShareRuleConfig>(
+    () =>
+      normalizeShareRuleConfig({
+        ...(activeFreeRule ?? {}),
+        arenaSize: freeArenaSize,
+        obstacleMode,
+        obstacleSeed: mapSeed,
+        format: freeTeamBattle ? 'team_match' : 'battle_royale',
+        enableDataLink: freeEnableDataLink,
+      }),
+    [activeFreeRule, freeArenaSize, obstacleMode, mapSeed, freeTeamBattle, freeEnableDataLink]
+  );
+  const playerRuleCompliance = useMemo(
+    () => (appliedRulePack ? checkBlueprintAgainstRule(freePlayerBp, appliedRulePack.rule) : null),
+    [appliedRulePack, freePlayerBp]
+  );
   const currentPlayerBp =
     gameMode === 'learning'
       ? learningPlayerBp
@@ -322,6 +353,56 @@ export function App() {
     []
   );
 
+  const buildFreeArenaBattle = useCallback(
+    (params: {
+      playerBp: TankBlueprint;
+      enemies: TankBlueprint[];
+      arenaSize: ArenaSizeId;
+      obsMode: ObstacleMode;
+      seed: number;
+      teamBattle: boolean;
+      enableDataLink: boolean;
+      ruleSpec?: ShareRuleConfig | null;
+      matchSeed?: number;
+    }): BattleState => {
+      const obstacles = generateArenaObstacles(params.obsMode, params.seed, params.arenaSize);
+      const ruleSpec = params.ruleSpec ?? null;
+      const zones =
+        ruleSpec && ruleSpec.zoneMode !== 'none'
+          ? generateBattlefieldZones(ruleSpec.zoneMode, params.seed, params.arenaSize, obstacles)
+          : [];
+      const gravityMult = ruleSpec
+        ? (GRAVITY_PRESET_SPECS[ruleSpec.gravityPreset]?.speedMult ?? 1.0)
+        : undefined;
+      const radarMult = ruleSpec
+        ? (SANDSTORM_PRESET_SPECS[ruleSpec.sandstormPreset]?.radarMult ?? 1.0)
+        : undefined;
+
+      return createBattleState({
+        player: cloneBlueprint(params.playerBp),
+        enemies: params.enemies.map(cloneBlueprint),
+        arenaSize: params.arenaSize,
+        obstacles,
+        ...(zones.length > 0 ? { tiles: zones } : {}),
+        ...(ruleSpec ? { maxTicks: Math.max(200, Math.round(ruleSpec.maxSeconds * 20)) } : {}),
+        teamBattle: params.teamBattle && params.enemies.length > 1,
+        enableDataLink:
+          params.teamBattle && params.enemies.length > 1 && params.enableDataLink,
+        ...(ruleSpec
+          ? {
+              disableWeapons: ruleSpec.disableWeapons,
+              disableSubWeapons: ruleSpec.disableWeapons || ruleSpec.disableSubWeapons,
+              outerWallMode: ruleSpec.outerWallMode,
+              gravitySpeedMult: gravityMult,
+              radarRangeMult: radarMult,
+            }
+          : {}),
+        ...(params.matchSeed !== undefined ? { matchSeed: params.matchSeed } : {}),
+      });
+    },
+    []
+  );
+
   const buildInitialBattle = useCallback(
     (playerBp: TankBlueprint, enemiesInput: TankBlueprint[]): BattleState => {
       if (gameMode === 'learning') {
@@ -354,13 +435,16 @@ export function App() {
         });
       }
       const cappedEnemies = enemiesInput.slice(0, maxEnemySlots);
-      return createBattleState({
-        player: cloneBlueprint(playerBp),
-        enemies: cappedEnemies.map(cloneBlueprint),
+      return buildFreeArenaBattle({
+        playerBp,
+        enemies: cappedEnemies,
         arenaSize: freeArenaSize,
-        obstacles: generateArenaObstacles(obstacleMode, mapSeed, freeArenaSize),
-        teamBattle: freeTeamBattle && cappedEnemies.length > 1,
-        enableDataLink: freeTeamBattle && cappedEnemies.length > 1 && freeEnableDataLink,
+        obsMode: obstacleMode,
+        seed: mapSeed,
+        teamBattle: freeTeamBattle,
+        enableDataLink: freeEnableDataLink,
+        ruleSpec: activeFreeRule,
+        matchSeed: freeMatchSeed,
       });
     },
     [
@@ -369,11 +453,14 @@ export function App() {
       learningVariantIndex,
       buildMissionBattle,
       tutorialIndex,
+      buildFreeArenaBattle,
       obstacleMode,
       mapSeed,
       freeArenaSize,
       freeTeamBattle,
       freeEnableDataLink,
+      activeFreeRule,
+      freeMatchSeed,
       maxEnemySlots,
     ]
   );
@@ -763,6 +850,8 @@ export function App() {
     arenaSize?: ArenaSizeId;
     teamBattle?: boolean;
     enableDataLink?: boolean;
+    ruleOverride?: ShareRuleConfig | null;
+    matchSeedOverride?: number | undefined;
   }): BattleState => {
     const maxSlots = opts?.enemies ? Math.min(opts.enemies.length, MAX_BATTLE_TANKS - 1) : maxEnemySlots;
     const capped = (opts?.enemies ?? freeEnemies).slice(0, maxSlots);
@@ -771,13 +860,19 @@ export function App() {
     const nextSize = opts?.arenaSize ?? freeArenaSize;
     const nextTeam = opts?.teamBattle ?? freeTeamBattle;
     const nextDataLink = opts?.enableDataLink ?? freeEnableDataLink;
-    return createBattleState({
-      player: cloneBlueprint(freePlayerBp),
-      enemies: capped.map(cloneBlueprint),
+    const nextRule = opts && 'ruleOverride' in opts ? opts.ruleOverride : activeFreeRule;
+    const nextMatchSeed =
+      opts && 'matchSeedOverride' in opts ? opts.matchSeedOverride : freeMatchSeed;
+    return buildFreeArenaBattle({
+      playerBp: freePlayerBp,
+      enemies: capped,
       arenaSize: nextSize,
-      obstacles: generateArenaObstacles(nextObsMode, nextSeed, nextSize),
-      teamBattle: nextTeam && capped.length > 1,
-      enableDataLink: nextTeam && capped.length > 1 && nextDataLink,
+      obsMode: nextObsMode,
+      seed: nextSeed,
+      teamBattle: nextTeam,
+      enableDataLink: nextDataLink,
+      ruleSpec: nextRule,
+      matchSeed: nextMatchSeed,
     });
   };
 
@@ -842,6 +937,111 @@ export function App() {
     setBattleState(buildFreeBattle({ enemies: nextList }));
   };
 
+  const handleAddFreeEnemies = (enemies: TankBlueprint[]) => {
+    if (enemies.length === 0) return;
+    const nextList = [...freeEnemies, ...enemies.map(cloneBlueprint)].slice(0, maxEnemySlots);
+    setGameMode('free');
+    setFreeEnemies(nextList);
+    setIsPlaying(false);
+    setBattleState(buildFreeBattle({ enemies: nextList }));
+  };
+
+  const handleApplyRulePackage = (pkg: RulePackage) => {
+    const r = pkg.rule;
+    const wantsTeam = r.format === 'team_match' || r.teamUnitSize === 2;
+    setAppliedRulePack(pkg);
+    setGameMode('free');
+    setFreeArenaSize(r.arenaSize);
+    setObstacleMode(r.obstacleMode);
+    setMapSeed(r.obstacleSeed);
+    setFreeTeamBattle(wantsTeam);
+    setFreeEnableDataLink(Boolean(r.enableDataLink));
+    setIsPlaying(false);
+    setBattleState(
+      buildFreeBattle({
+        arenaSize: r.arenaSize,
+        obsMode: r.obstacleMode,
+        seed: r.obstacleSeed,
+        teamBattle: wantsTeam,
+        enableDataLink: Boolean(r.enableDataLink),
+        ruleOverride: r,
+      })
+    );
+  };
+
+  const handleClearAppliedRule = () => {
+    setAppliedRulePack(null);
+    setIsPlaying(false);
+    setBattleState(
+      buildFreeBattle({
+        ruleOverride: null,
+      })
+    );
+  };
+
+  const handleAcceptChallenge = (pkg: ChallengePackage) => {
+    const challengers = pkg.challengers.slice(0, maxEnemySlots).map(cloneBlueprint);
+    if (challengers.length === 0) return;
+    const nextTeam =
+      challengers.length >= 2 ||
+      pkg.rule?.format === 'team_match' ||
+      pkg.rule?.teamUnitSize === 2;
+    const hasDatalink = challengers.some((c) => c.assembly.subWeapon === 'datalink');
+    const nextDataLink = pkg.rule
+      ? Boolean(pkg.rule.enableDataLink)
+      : hasDatalink && challengers.length >= 2;
+    const nextSize = pkg.rule?.arenaSize ?? freeArenaSize;
+    const nextObs = pkg.rule?.obstacleMode ?? obstacleMode;
+    const nextSeed = pkg.rule?.obstacleSeed ?? mapSeed;
+    const ruleFromChallenge: RulePackage | null = pkg.rule
+      ? {
+          kind: 'rule',
+          version: 2,
+          gameVersion: pkg.gameVersion,
+          title: `${pkg.title} (挑戦状ルール)`,
+          rule: pkg.rule,
+        }
+      : appliedRulePack;
+
+    setActiveChallengePack(pkg);
+    setFreeMatchSeed(pkg.matchSeed);
+    if (pkg.rule) {
+      setAppliedRulePack(ruleFromChallenge);
+      setFreeArenaSize(nextSize);
+      setObstacleMode(nextObs);
+      setMapSeed(nextSeed);
+    }
+    setFreeTeamBattle(nextTeam);
+    setFreeEnableDataLink(nextDataLink);
+    setGameMode('free');
+    setFreeEnemies(challengers);
+    setIsPlaying(false);
+    setBattleState(
+      buildFreeBattle({
+        enemies: challengers,
+        arenaSize: nextSize,
+        obsMode: nextObs,
+        seed: nextSeed,
+        teamBattle: nextTeam,
+        enableDataLink: nextDataLink,
+        ruleOverride: pkg.rule ?? appliedRulePack?.rule ?? null,
+        matchSeedOverride: pkg.matchSeed,
+      })
+    );
+  };
+
+  const handleClearActiveChallenge = () => {
+    setActiveChallengePack(null);
+    setFreeMatchSeed(undefined);
+    setIsPlaying(false);
+    setBattleState(
+      buildFreeBattle({
+        ruleOverride: appliedRulePack?.rule ?? null,
+        matchSeedOverride: undefined,
+      })
+    );
+  };
+
   const handleRemoveFreeEnemy = (slotIndex: number) => {
     if (freeEnemies.length <= 1) return;
     const nextList = freeEnemies.filter((_, idx) => idx !== slotIndex);
@@ -885,10 +1085,19 @@ export function App() {
               program: parsed.program,
             };
           }
+        } else if (text.startsWith('{')) {
+          loaded = validateAndNormalizeBlueprint(JSON.parse(text));
         } else {
-          loaded = text.startsWith('{')
-            ? validateAndNormalizeBlueprint(JSON.parse(text))
-            : decodeShareCode(text);
+          const bulk = extractShareCodesFromText(text);
+          if (bulk.tanks.length > 0) {
+            bulk.tanks.forEach((cand) => {
+              if (nextList.length < maxSlots) {
+                nextList.push(cand.blueprint);
+              }
+            });
+          } else {
+            loaded = decodeShareCode(text);
+          }
         }
         if (loaded) {
           nextList.push(loaded);
@@ -932,6 +1141,7 @@ export function App() {
   };
 
   const updatePlayerBlueprint = (nextBp: TankBlueprint, resetMatch: boolean) => {
+    if (nextBp.battleOnly) return;
     if (gameMode === 'learning') {
       clearVariantTimer();
       shouldAutoAdvanceVariantRef.current = false;
@@ -2074,7 +2284,10 @@ export function App() {
                     </option>
                   ))}
                   {!PRESET_ENEMIES.some((e) => e.id === freeEnemyBp.id) && (
-                    <option value="__custom__">読込機体: {freeEnemyBp.name}</option>
+                    <option value="__custom__">
+                      {freeEnemyBp.battleOnly ? '🔒 対戦専用: ' : '読込機体: '}
+                      {freeEnemyBp.name}
+                    </option>
                   )}
                 </select>
               </label>
@@ -2082,10 +2295,15 @@ export function App() {
               <button
                 type="button"
                 className="mini-btn"
-                title="選択中の対戦相手1のプログラムを自機エディタに読み込んで中身を確認・改造します"
+                disabled={Boolean(freeEnemyBp.battleOnly)}
+                title={
+                  freeEnemyBp.battleOnly
+                    ? '🔒 対戦専用機体（VST2B-）のため自機エディタへ読み込めません'
+                    : '選択中の対戦相手1のプログラムを自機エディタに読み込んで中身を確認・改造します'
+                }
                 onClick={() => updatePlayerBlueprint(cloneBlueprint(freeEnemyBp), true)}
               >
-                <Download size={12} /> 自機に読込
+                <Download size={12} /> {freeEnemyBp.battleOnly ? '読込不可(🔒)' : '自機に読込'}
               </button>
 
               {isMobileLayout && (
@@ -2261,7 +2479,10 @@ export function App() {
                             className="color-dot"
                             style={{ backgroundColor: getAutoTankColor(idx + 1) }}
                           />
-                          <span>{ep.name}</span>
+                          <span>
+                            {ep.battleOnly ? '🔒 ' : ''}
+                            {ep.name}
+                          </span>
                           <button
                             type="button"
                             className="chip-remove-btn"
@@ -2275,6 +2496,65 @@ export function App() {
                     </div>
                   )}
                 </>
+              )}
+            </div>
+          )}
+
+          {gameMode === 'free' && (appliedRulePack || activeChallengePack) && (
+            <div className="test-env-banners">
+              {appliedRulePack && playerRuleCompliance && (
+                <div
+                  className={`test-rule-banner ${playerRuleCompliance.compliant ? '' : 'has-errors'}`}
+                >
+                  <div className="test-env-info">
+                    <div>
+                      <strong>📋 大会ルール適用中: {appliedRulePack.title}</strong>
+                      <span
+                        className={
+                          playerRuleCompliance.compliant ? 'test-rule-ok' : 'test-rule-ng'
+                        }
+                      >
+                        {playerRuleCompliance.compliant
+                          ? '✓ 自機規定適合'
+                          : `⚠ ${playerRuleCompliance.errors.join(' / ')}`}
+                      </span>
+                    </div>
+                    <small>
+                      CPU規定: {appliedRulePack.rule.cpuRegulation} / サイズ:{' '}
+                      {appliedRulePack.rule.arenaSize} / 外周:{appliedRulePack.rule.outerWallMode} /
+                      時間: {appliedRulePack.rule.maxSeconds}秒 / データリンク:{' '}
+                      {appliedRulePack.rule.enableDataLink ? 'ON' : 'OFF'}
+                      {playerRuleCompliance.notes.length > 0
+                        ? ` ｜ 注意: ${playerRuleCompliance.notes.join('・')}`
+                        : ''}
+                    </small>
+                  </div>
+                  <button type="button" className="mini-btn" onClick={handleClearAppliedRule}>
+                    ルール解除
+                  </button>
+                </div>
+              )}
+
+              {activeChallengePack && (
+                <div className="test-challenge-banner">
+                  <div className="test-env-info">
+                    <div>
+                      <strong>
+                        ⚔ 挑戦状対戦中: {activeChallengePack.title} (
+                        {activeChallengePack.challengers.length === 2 ? '2機ペア' : '1機ソロ'})
+                      </strong>
+                      {activeChallengePack.teamName && (
+                        <small> チーム: {activeChallengePack.teamName}</small>
+                      )}
+                    </div>
+                    {activeChallengePack.comment && (
+                      <small>コメント: {activeChallengePack.comment}</small>
+                    )}
+                  </div>
+                  <button type="button" className="mini-btn" onClick={handleClearActiveChallenge}>
+                    挑戦状解除
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -2868,8 +3148,13 @@ export function App() {
             handleSelectFreeEnemy(bp, 0);
           }}
           onAddAsEnemy={handleAddFreeEnemy}
+          onAddMultipleEnemies={handleAddFreeEnemies}
+          onAcceptChallenge={handleAcceptChallenge}
+          onApplyRulePackage={handleApplyRulePackage}
+          currentTestRule={currentTestRule}
           canAddEnemy={freeEnemies.length < maxEnemySlots}
           maxBattleTanks={maxBattleTanks}
+          maxEnemySlots={maxEnemySlots}
           onClose={() => {
             setSavedTanksCount(loadSavedBlueprints().length);
             setShowShareModal(false);

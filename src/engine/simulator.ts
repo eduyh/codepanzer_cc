@@ -19,6 +19,7 @@ import {
   LearningGoalRule,
   Mine,
   ObstacleMode,
+  OuterWallMode,
   Projectile,
   SpawnPoint,
   TankBlueprint,
@@ -366,6 +367,11 @@ export function createBattleState(options: {
   enemyHpScale?: number;
   teamBattle?: boolean;
   enableDataLink?: boolean;
+  disableWeapons?: boolean;
+  disableSubWeapons?: boolean;
+  outerWallMode?: OuterWallMode;
+  gravitySpeedMult?: number;
+  radarRangeMult?: number;
   matchSeed?: number;
 }): BattleState {
   const matchSeed = normalizeMatchSeed(options.matchSeed);
@@ -388,6 +394,17 @@ export function createBattleState(options: {
     ...(options.learningRule ? { learningRule: { ...options.learningRule } } : {}),
     teamBattle: Boolean(options.teamBattle),
     enableDataLink: Boolean(options.enableDataLink),
+    ...(options.disableWeapons !== undefined
+      ? { disableWeapons: Boolean(options.disableWeapons) }
+      : {}),
+    ...(options.disableSubWeapons !== undefined
+      ? { disableSubWeapons: Boolean(options.disableSubWeapons) }
+      : {}),
+    ...(options.outerWallMode !== undefined ? { outerWallMode: options.outerWallMode } : {}),
+    ...(options.gravitySpeedMult !== undefined
+      ? { gravitySpeedMult: options.gravitySpeedMult }
+      : {}),
+    ...(options.radarRangeMult !== undefined ? { radarRangeMult: options.radarRangeMult } : {}),
   };
 
   const defaultSpawns = getSpawnsForArena(arena.width, arena.height);

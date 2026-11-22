@@ -27,7 +27,7 @@ import {
 export const ALLOWED_CHASSIS_IDS: ChassisId[] = ['light', 'standard', 'heavy', 'destroyer'];
 export const ALLOWED_RADAR_IDS: RadarId[] = ['wide', 'balanced', 'long'];
 export const ALLOWED_MAIN_GUN_IDS: MainGunId[] = ['rapid', 'standard', 'cannon'];
-export const CURRENT_GAME_VERSION = '1.9.5';
+export const CURRENT_GAME_VERSION = '2.0.1';
 export const CURRENT_BLUEPRINT_VERSION = 1;
 export const CURRENT_ENV_DUMP_VERSION = 1;
 export const MAX_GAME_VERSION_LENGTH = 24;
@@ -961,7 +961,10 @@ export type ParsePythonResult =
 
 export function looksLikePythonSource(text: string): boolean {
   const t = text.trim();
-  if (!t || t.startsWith('VST1-') || t.startsWith('{')) return false;
+  if (!t || /^(?:VST1-|VST2B?-|VSR2-|VSC2-|VSM2-|\{)/i.test(t)) return false;
+  if (/>>>\s*(?:VST1-|VST2B?-|VSR2-|VSC2-|VSM2-)/i.test(t) && !/^\s*def\s+on_tick\b/m.test(t)) {
+    return false;
+  }
   return /^(import\s+(time|random)|tank_name\s*=|author_name\s*=|author_uuid\s*=|game_version\s*=|chassis\s*=|radar\s*=|main_gun\s*=|special\s*=|sub_weapon\s*=|color\s*=|def\s+(on_tick|sub_[a-dA-D])|if\s+|while\s+|for\s+|print\(|time\.sleep\(|random\.randint|enemy_dist|under_lock\(|move\(|fire_main\(|fire_sp\(|fire_sub\(|fire\(|turn_|aim_enemy|sub_[a-dA-D]\(|use_sp|use_sub|main_cooldown|sp_cooldown|sub_cooldown|[ab]\s*[+\-]?=)/m.test(
     t
   );

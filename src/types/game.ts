@@ -190,6 +190,7 @@ export interface TankBlueprint {
   name: string;
   author?: string;
   authorUuid?: string;
+  battleOnly?: boolean;
   color: string;
   assembly: TankAssembly;
   program: ChipProgram;
@@ -696,4 +697,122 @@ export interface TutorialStage {
 }
 
 export type CameraMode = 'tactical' | 'chase_p1' | 'chase_p2' | 'orbit';
+
+export type BattlefieldFormat = 'battle_royale' | 'team_match' | 'tournament' | 'league';
+
+export type BattlefieldRuleId =
+  | 'elimination'
+  | 'ramming_derby'
+  | 'domination'
+  | 'balloon_hunt'
+  | 'tank_soccer'
+  | 'bounty_hunt';
+
+export type CpuRegulationId =
+  | 'any'
+  | 'only_4x4'
+  | 'max_6x6'
+  | 'max_8x8'
+  | 'only_6x6'
+  | 'only_8x8'
+  | 'pair_6x6_4x4';
+
+export type ArenaZoneMode = 'none' | 'slow' | 'no_weapon' | 'ice' | 'cooldown' | 'mixed';
+
+export type GravityPresetId = 'high_2' | 'high_1' | 'normal' | 'low_1' | 'low_2';
+
+export type SandstormPresetId = 'none' | 'light' | 'medium' | 'heavy' | 'extreme';
+
+export type PairMatchingMode = 'hybrid' | 'fixed_only' | 'auto_random';
+
+export interface ShareRuleConfig {
+  format: BattlefieldFormat;
+  ruleId: BattlefieldRuleId;
+  cpuRegulation: CpuRegulationId;
+  disableWeapons: boolean;
+  disableSubWeapons: boolean;
+  enableDataLink: boolean;
+  outerWallMode: OuterWallMode;
+  zoneMode: ArenaZoneMode;
+  gravityPreset: GravityPresetId;
+  sandstormPreset: SandstormPresetId;
+  arenaSize: ArenaSizeId;
+  obstacleMode: ObstacleMode;
+  obstacleSeed: number;
+  maxSeconds: number;
+  teamUnitSize: 1 | 2;
+  seriesFormat: 'bo1' | 'bo3';
+  randomizeSeedPerMatch: boolean;
+  pairMatchingMode?: PairMatchingMode;
+  leagueMaxRounds?: number;
+}
+
+export interface RulePackage {
+  kind: 'rule';
+  version: 2;
+  gameVersion: string;
+  title: string;
+  comment?: string;
+  rule: ShareRuleConfig;
+}
+
+export interface ChallengePackage {
+  kind: 'challenge';
+  version: 2;
+  gameVersion: string;
+  title: string;
+  comment?: string;
+  teamName?: string;
+  challengers: TankBlueprint[];
+  rule?: ShareRuleConfig;
+  matchSeed?: number;
+}
+
+export interface ReplayParticipantSpec {
+  blueprint: TankBlueprint;
+  playerName: string;
+  machineName: string;
+  teamId: string;
+  teamLabel: string;
+  teamColor: string;
+}
+
+export interface ReplayPackage {
+  kind: 'replay';
+  version: 2;
+  gameVersion: string;
+  title: string;
+  recordedAt: string;
+  matchSeed: number;
+  rule: ShareRuleConfig;
+  participants: ReplayParticipantSpec[];
+}
+
+export type ChatCardFormat = 'chat' | 'email' | 'compact';
+
+export type DeduplicateStrategy = 'by_author' | 'by_author_and_machine' | 'none';
+
+export interface ExtractedTankCandidate {
+  blueprint: TankBlueprint;
+  code: string;
+  sourceKind: 'vst1' | 'vst2' | 'vst2b' | 'vsc2';
+  teamName?: string;
+  battleOnly: boolean;
+  fromChallenge: boolean;
+  orderIndex: number;
+}
+
+export interface ExtractedCodeWarning {
+  rawSnippet: string;
+  reason: string;
+  orderIndex: number;
+}
+
+export interface BulkExtractResult {
+  tanks: ExtractedTankCandidate[];
+  rules: RulePackage[];
+  challenges: ChallengePackage[];
+  replays: ReplayPackage[];
+  warnings: ExtractedCodeWarning[];
+}
 

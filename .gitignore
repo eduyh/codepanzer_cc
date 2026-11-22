@@ -35,9 +35,17 @@ pnpm-debug.log*
 # (Prevent personal author_name / author_uuid from being committed)
 *.vstank.json
 *.vstank.*
-!/tanks/[0-9][0-9]_*.vstank.json
+!/tanks_sample/[0-9][0-9]_*.vstank.json
+/tanks_user/*
+!/tanks_user/README.txt
+/tanks_import/*
+!/tanks_import/README.txt
+!/tanks_import/replays/
+/tanks_import/replays/*
+!/tanks_import/replays/README.txt
 *.vstank-backup*
 *.vsenv.json
+*.vsreplay.json
 *codepanzer_env*
 *vstank_user*
 *user_profile*

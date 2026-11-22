@@ -10,10 +10,20 @@ import {
   ArenaObstacle,
   ArenaSizeId,
   ArenaTile,
+  ArenaZoneMode,
+  BattlefieldFormat,
+  BattlefieldRuleId,
   BattleState,
+  CpuRegulationId,
+  GravityPresetId,
   GridSize,
   ObstacleMode,
   OuterWallMode,
+  PairMatchingMode,
+  ReplayPackage,
+  ReplayParticipantSpec,
+  SandstormPresetId,
+  ShareRuleConfig,
   TankBlueprint,
   TankRuntime,
 } from '../types/game';
@@ -22,6 +32,7 @@ import {
   cpuIdForGridSize,
 } from '../data/parts';
 import {
+  CURRENT_GAME_VERSION,
   getAutoTankColor,
   looksLikePythonSource,
   parsePythonSourceWithAutoSize,
@@ -30,6 +41,8 @@ import {
 } from '../utils/codeParser';
 import {
   decodeShareCode,
+  normalizeShareRuleConfig,
+  sanitizeTeamLabel,
   validateAndNormalizeBlueprint,
 } from '../utils/share';
 import {
@@ -53,30 +66,15 @@ import {
   stepBattleTick,
 } from './simulator';
 
-export type BattlefieldFormat = 'battle_royale' | 'team_match' | 'tournament' | 'league';
-
-export type BattlefieldRuleId =
-  | 'elimination'
-  | 'ramming_derby'
-  | 'domination'
-  | 'balloon_hunt'
-  | 'tank_soccer'
-  | 'bounty_hunt';
-
-export type CpuRegulationId =
-  | 'any'
-  | 'only_4x4'
-  | 'max_6x6'
-  | 'max_8x8'
-  | 'only_6x6'
-  | 'only_8x8'
-  | 'pair_6x6_4x4';
-
-export type ArenaZoneMode = 'none' | 'slow' | 'no_weapon' | 'ice' | 'cooldown' | 'mixed';
-
-export type GravityPresetId = 'high_2' | 'high_1' | 'normal' | 'low_1' | 'low_2';
-
-export type SandstormPresetId = 'none' | 'light' | 'medium' | 'heavy' | 'extreme';
+export type {
+  ArenaZoneMode,
+  BattlefieldFormat,
+  BattlefieldRuleId,
+  CpuRegulationId,
+  GravityPresetId,
+  PairMatchingMode,
+  SandstormPresetId,
+};
 
 export interface BattlefieldRosterEntry {
   entryId: string;
@@ -85,7 +83,8 @@ export interface BattlefieldRosterEntry {
   machineName: string;
   blueprint: TankBlueprint;
   sourceLabel: string;
-  teamSlot?: number; // 0..3 for Team A..D
+  teamSlot?: number; // 0..3 for Team A..D (single team_match)
+  teamName?: string; // Free team/group label for unlimited-scale tournaments & leagues
   enabled: boolean;
   isPreset?: boolean;
 }
@@ -108,6 +107,8 @@ export interface BattlefieldConfig {
   teamUnitSize: 1 | 2;
   seriesFormat?: 'bo1' | 'bo3';
   randomizeSeedPerMatch?: boolean;
+  pairMatchingMode?: PairMatchingMode;
+  leagueMaxRounds?: number;
 }
 
 export interface BattlefieldParticipant {
@@ -1987,6 +1988,217 @@ export function shuffleCompetitionRoster(
 }
 
 /**
+ * Assemble CompetitionUnits for 1-tank singles or 2-tank pairs.
+ * Supports free `teamName` fixed pairing, hybrid auto-fill for solo entries,
+ * full random pairing, and bracket-only shuffling that preserves fixed teammates.
+ */
+export function buildCompetitionUnits(
+  entries: BattlefieldRosterEntry[],
+  config: BattlefieldConfig,
+  options?: { shuffleUnits?: boolean; rng?: () => number }
+): {
+  units: CompetitionUnit[];
+  skippedNames: string[];
+  fixedPairCount: number;
+  autoPairCount: number;
+} {
+  const rng = options?.rng ?? Math.random;
+  const doShuffle = Boolean(options?.shuffleUnits);
+  const skippedNames: string[] = [];
+  const enabled = entries.filter((e) => e.enabled);
+  const wantsPairs = config.teamUnitSize === 2 || config.cpuRegulation === 'pair_6x6_4x4';
+
+  if (!wantsPairs) {
+    let units: CompetitionUnit[] = [];
+    for (const entry of enabled) {
+      const chk = validateEntryForRegulation(entry, config.cpuRegulation);
+      if (!chk.valid) {
+        skippedNames.push(`${entry.machineName} (${chk.reason ?? '規格外'})`);
+        continue;
+      }
+      units.push({
+        unitId: `unit_${entry.entryId}`,
+        unitName: `${entry.machineName} (${entry.playerName})`,
+        entries: [entry],
+        color: getAutoTankColor(units.length),
+      });
+    }
+    if (doShuffle && units.length >= 2) {
+      units = shuffleArray(units, rng).map((u, idx) => ({
+        ...u,
+        color: getAutoTankColor(idx),
+      }));
+    }
+    return { units, skippedNames, fixedPairCount: 0, autoPairCount: 0 };
+  }
+
+  const mode: PairMatchingMode = config.pairMatchingMode ?? 'hybrid';
+  const eligible: BattlefieldRosterEntry[] = [];
+  for (const entry of enabled) {
+    const chk = validateEntryForRegulation(entry, config.cpuRegulation);
+    if (!chk.valid) {
+      skippedNames.push(`${entry.machineName} (${chk.reason ?? '規格外'})`);
+      continue;
+    }
+    eligible.push(entry);
+  }
+
+  const units: CompetitionUnit[] = [];
+  let fixedPairCount = 0;
+  let autoPairCount = 0;
+  const freePool: BattlefieldRosterEntry[] = [];
+
+  if (mode === 'auto_random') {
+    freePool.push(...eligible);
+  } else {
+    const groupedByTeam = new Map<string, BattlefieldRosterEntry[]>();
+    const teamOrder: string[] = [];
+    for (const entry of eligible) {
+      const tn = sanitizeTeamLabel(entry.teamName) ?? '';
+      if (!tn) {
+        if (mode === 'fixed_only') {
+          skippedNames.push(`${entry.machineName} (チーム名未設定)`);
+        } else {
+          freePool.push(entry);
+        }
+        continue;
+      }
+      if (!groupedByTeam.has(tn)) {
+        groupedByTeam.set(tn, []);
+        teamOrder.push(tn);
+      }
+      groupedByTeam.get(tn)!.push(entry);
+    }
+
+    for (const tn of teamOrder) {
+      const members = groupedByTeam.get(tn)!;
+      for (let i = 0; i < members.length; i += 2) {
+        if (i + 1 >= members.length) {
+          if (mode === 'fixed_only') {
+            skippedNames.push(`${members[i].machineName} (チーム「${tn}」の相棒不足)`);
+          } else {
+            freePool.push(members[i]);
+          }
+          continue;
+        }
+        const pairRaw = [members[i], members[i + 1]];
+        const pairOrdered =
+          config.cpuRegulation === 'pair_6x6_4x4'
+            ? [...pairRaw].sort((a, b) => b.blueprint.program.gridSize - a.blueprint.program.gridSize)
+            : pairRaw;
+        const teamChk = validateTeamForRegulation(pairOrdered, config.cpuRegulation);
+        if (!teamChk.valid) {
+          if (mode === 'fixed_only') {
+            skippedNames.push(
+              `[${tn}] ${pairOrdered[0].machineName}&${pairOrdered[1].machineName} (${teamChk.reason ?? '規格外'})`
+            );
+          } else {
+            freePool.push(pairRaw[0], pairRaw[1]);
+          }
+          continue;
+        }
+        const idx = units.length;
+        units.push({
+          unitId: `fixed_${idx + 1}`,
+          unitName: `[${tn}] ${pairOrdered[0].playerName} & ${pairOrdered[1].playerName}`,
+          entries: pairOrdered,
+          color: getAutoTankColor(idx),
+        });
+        fixedPairCount += 1;
+      }
+    }
+  }
+
+  // Auto-pair any remaining entries in freePool
+  const orderedFree = doShuffle ? shuffleArray(freePool, rng) : [...freePool];
+  const dlFirst = (list: BattlefieldRosterEntry[]): BattlefieldRosterEntry[] => {
+    if (!config.enableDataLink) return list;
+    return [
+      ...list.filter((e) => e.blueprint.assembly.subWeapon === 'datalink'),
+      ...list.filter((e) => e.blueprint.assembly.subWeapon !== 'datalink'),
+    ];
+  };
+
+  if (config.cpuRegulation === 'pair_6x6_4x4') {
+    const sixPool = dlFirst(orderedFree.filter((e) => e.blueprint.program.gridSize === 6));
+    const fourPool = dlFirst(orderedFree.filter((e) => e.blueprint.program.gridSize === 4));
+    const usedIds = new Set<string>();
+
+    for (const s of sixPool) {
+      const partner = fourPool.find((f) => !usedIds.has(f.entryId));
+      if (!partner) {
+        skippedNames.push(`${s.machineName} (4×4のパートナー不足)`);
+        continue;
+      }
+      usedIds.add(s.entryId);
+      usedIds.add(partner.entryId);
+      const idx = units.length;
+      units.push({
+        unitId: `auto_${idx + 1}`,
+        unitName: `${s.playerName} & ${partner.playerName}`,
+        entries: [s, partner],
+        color: getAutoTankColor(idx),
+      });
+      autoPairCount += 1;
+    }
+
+    const leftoverFour = fourPool.filter((f) => !usedIds.has(f.entryId));
+    for (let i = 0; i + 1 < leftoverFour.length; i += 2) {
+      const a = leftoverFour[i];
+      const b = leftoverFour[i + 1];
+      const idx = units.length;
+      units.push({
+        unitId: `auto_${idx + 1}`,
+        unitName: `${a.playerName} & ${b.playerName}`,
+        entries: [a, b],
+        color: getAutoTankColor(idx),
+      });
+      autoPairCount += 1;
+    }
+    if (leftoverFour.length % 2 === 1) {
+      const last = leftoverFour[leftoverFour.length - 1];
+      skippedNames.push(`${last.machineName} (ペア相手不足)`);
+    }
+  } else {
+    const autoList = dlFirst(orderedFree);
+    for (let i = 0; i + 1 < autoList.length; i += 2) {
+      const a = autoList[i];
+      const b = autoList[i + 1];
+      const idx = units.length;
+      units.push({
+        unitId: `auto_${idx + 1}`,
+        unitName: `${a.playerName} & ${b.playerName}`,
+        entries: [a, b],
+        color: getAutoTankColor(idx),
+      });
+      autoPairCount += 1;
+    }
+    if (autoList.length % 2 === 1) {
+      skippedNames.push(`${autoList[autoList.length - 1].machineName} (ペア相手不足)`);
+    }
+  }
+
+  const finalUnits = doShuffle
+    ? shuffleArray(units, rng).map((u, idx) => ({
+        ...u,
+        unitId: `pair_${idx + 1}`,
+        color: getAutoTankColor(idx),
+      }))
+    : units.map((u, idx) => ({
+        ...u,
+        unitId: `pair_${idx + 1}`,
+        color: getAutoTankColor(idx),
+      }));
+
+  return {
+    units: finalUnits,
+    skippedNames,
+    fixedPairCount,
+    autoPairCount,
+  };
+}
+
+/**
  * Draw up to `maxCount` regulation-eligible entries from a potentially large roster,
  * prioritizing entries not yet drawn in `recentPlayedIds` (fair rotation).
  * Unpicked entries remain in the roster with `enabled: false`.
@@ -2126,7 +2338,12 @@ export function parseImportedTankContent(
   }
 
   try {
-    if (trimmed.startsWith('VST1-')) {
+    if (
+      trimmed.startsWith('VST1-') ||
+      trimmed.startsWith('VST2-') ||
+      trimmed.startsWith('VST2B-') ||
+      />>>\s*(?:VST1-|VST2B?-|VSC2-)/i.test(trimmed)
+    ) {
       const bp = decodeShareCode(trimmed);
       return { ok: true, entry: createRosterEntryFromBlueprint(bp, 'シェアコード') };
     }
@@ -3179,7 +3396,8 @@ export interface LeagueStandingRow {
 
 export function createLeagueSchedule(
   units: CompetitionUnit[],
-  seriesBestOf: 1 | 3 = 1
+  seriesBestOf: 1 | 3 = 1,
+  maxRounds?: number
 ): LeagueMatch[] {
   if (units.length < 2) return [];
   const ids: (string | null)[] = units.map((u) => u.unitId);
@@ -3188,11 +3406,15 @@ export function createLeagueSchedule(
   }
   const n = ids.length;
   const totalRounds = n - 1;
+  const effectiveRounds =
+    maxRounds !== undefined && Number.isFinite(maxRounds) && maxRounds > 0
+      ? Math.min(totalRounds, Math.trunc(maxRounds))
+      : totalRounds;
   const matches: LeagueMatch[] = [];
   let seq = 1;
 
   const rotating = ids.slice(1);
-  for (let round = 0; round < totalRounds; round++) {
+  for (let round = 0; round < effectiveRounds; round++) {
     const order = [ids[0], ...rotating];
     for (let i = 0; i < n / 2; i++) {
       const a = order[i];
@@ -3615,6 +3837,49 @@ export function formatTournamentSummaryText(
   return lines.join('\n');
 }
 
+export function buildReplayPackageFromMatch(params: {
+  participants: BattlefieldParticipant[];
+  config: BattlefieldConfig;
+  matchSeed: number;
+  title: string;
+  recordedAt?: string;
+}): ReplayPackage {
+  const rule: ShareRuleConfig = normalizeShareRuleConfig(params.config);
+  const participants: ReplayParticipantSpec[] = params.participants.slice(0, 8).map((p) => ({
+    blueprint: validateAndRepairBlueprint(p.entry.blueprint).blueprint,
+    playerName: p.entry.playerName || p.entry.blueprint.author || 'Player',
+    machineName: p.entry.machineName || p.entry.blueprint.name,
+    teamId: p.teamId,
+    teamLabel: p.teamLabel,
+    teamColor: p.teamColor,
+  }));
+  return {
+    kind: 'replay',
+    version: 2,
+    gameVersion: CURRENT_GAME_VERSION,
+    title: params.title || '試合リプレイ',
+    recordedAt: params.recordedAt ?? new Date().toISOString(),
+    matchSeed: normalizeMatchSeed(params.matchSeed),
+    rule,
+    participants,
+  };
+}
+
+export function buildParticipantsFromReplay(pkg: ReplayPackage): BattlefieldParticipant[] {
+  return pkg.participants.slice(0, 8).map((p, idx) => {
+    const entry = createRosterEntryFromBlueprint(p.blueprint, 'リプレイ', false);
+    entry.playerName = p.playerName || entry.playerName;
+    entry.machineName = p.machineName || entry.machineName;
+    return {
+      entry,
+      teamId: p.teamId,
+      teamLabel: p.teamLabel,
+      teamColor: p.teamColor,
+      slotIndex: idx,
+    };
+  });
+}
+
 export const BATTLEFIELD_SESSION_STORAGE_KEY = 'codepanzer_bf_session_v1';
 
 export interface BattlefieldSessionSnapshot {
@@ -3635,8 +3900,37 @@ export interface BattlefieldSessionSnapshot {
 export function saveBattlefieldSession(snapshot: BattlefieldSessionSnapshot): boolean {
   try {
     if (typeof localStorage === 'undefined') return false;
-    localStorage.setItem(BATTLEFIELD_SESSION_STORAGE_KEY, JSON.stringify(snapshot));
-    return true;
+    try {
+      localStorage.setItem(BATTLEFIELD_SESSION_STORAGE_KEY, JSON.stringify(snapshot));
+      return true;
+    } catch {
+      // Fallback for large tournaments/leagues near quota: strip bulky per-game history reports
+      const slim: BattlefieldSessionSnapshot = {
+        ...snapshot,
+        tournamentBracket: snapshot.tournamentBracket
+          ? {
+              ...snapshot.tournamentBracket,
+              rounds: snapshot.tournamentBracket.rounds.map((r) =>
+                r.map((m) => ({
+                  ...m,
+                  gameReports: undefined,
+                }))
+              ),
+            }
+          : null,
+        leagueData: snapshot.leagueData
+          ? {
+              ...snapshot.leagueData,
+              matches: snapshot.leagueData.matches.map((m) => ({
+                ...m,
+                gameReports: undefined,
+              })),
+            }
+          : null,
+      };
+      localStorage.setItem(BATTLEFIELD_SESSION_STORAGE_KEY, JSON.stringify(slim));
+      return true;
+    }
   } catch {
     return false;
   }
@@ -3658,6 +3952,7 @@ export function loadBattlefieldSession(): BattlefieldSessionSnapshot | null {
       if (!item || typeof item !== 'object' || !item.blueprint || !item.entryId) continue;
       const repairedBp = validateAndRepairBlueprint(item.blueprint).blueprint;
       const gs = repairedBp.program.gridSize;
+      const cleanTeamName = sanitizeTeamLabel((item as Partial<BattlefieldRosterEntry>).teamName);
       repairedRoster.push({
         entryId: String(item.entryId),
         playerName: String(item.playerName ?? (item.isPreset ? 'CPU' : 'Player')),
@@ -3675,6 +3970,7 @@ export function loadBattlefieldSession(): BattlefieldSessionSnapshot | null {
           typeof item.teamSlot === 'number'
             ? Math.max(0, Math.min(3, Math.trunc(item.teamSlot)))
             : 0,
+        ...(cleanTeamName ? { teamName: cleanTeamName } : {}),
         enabled: item.enabled !== false,
         isPreset: Boolean(item.isPreset),
       });
@@ -3689,6 +3985,10 @@ export function loadBattlefieldSession(): BattlefieldSessionSnapshot | null {
       enableDataLink: Boolean(parsed.config.enableDataLink),
       seriesFormat: parsed.config.seriesFormat === 'bo3' ? 'bo3' : 'bo1',
       randomizeSeedPerMatch: Boolean(parsed.config.randomizeSeedPerMatch),
+      ...(parsed.config.pairMatchingMode ? { pairMatchingMode: parsed.config.pairMatchingMode } : {}),
+      ...(typeof parsed.config.leagueMaxRounds === 'number' && parsed.config.leagueMaxRounds > 0
+        ? { leagueMaxRounds: Math.trunc(parsed.config.leagueMaxRounds) }
+        : {}),
     };
 
     const bracket =

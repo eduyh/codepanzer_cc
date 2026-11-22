@@ -1455,6 +1455,13 @@ export const GridEditor: React.FC<GridEditorProps> = ({
         const bp = trimmed.startsWith('{')
           ? validateAndNormalizeBlueprint(JSON.parse(trimmed))
           : decodeShareCode(trimmed);
+        if (bp.battleOnly) {
+          setGridSizeNotice({
+            type: 'error',
+            text: '🔒 対戦専用機体（VST2B-）のため自機エディタには読み込めません。「共有・読込」やテストグラウンドの「相手読込」から対戦相手として読み込んでください。',
+          });
+          return;
+        }
         if (onImportBlueprint) {
           onImportBlueprint(bp);
         } else {

@@ -3093,27 +3093,27 @@ describe('Learning Mode Lesson 4 missions (4-1 to 4-6) & full 24-mission curricu
   });
 
   it('tracks semantic gameVersion across Python, gatekeeper, share codes, and environment dumps', () => {
-    expect(CURRENT_GAME_VERSION).toBe('1.9.5');
-    expect(compareSemver('1.9.6', '1.9.5')).toBe(1);
-    expect(compareSemver('1.9.5', '1.9.5')).toBe(0);
-    expect(compareSemver('1.9.4', '1.9.5')).toBe(-1);
-    expect(isNewerGameVersion('1.9.6', '1.9.5')).toBe(true);
-    expect(isNewerGameVersion('1.9.5', '1.9.5')).toBe(false);
-    expect(isNewerGameVersion('1.5.19', '1.9.5')).toBe(false);
+    expect(CURRENT_GAME_VERSION).toBe('2.0.1');
+    expect(compareSemver('2.0.2', '2.0.1')).toBe(1);
+    expect(compareSemver('2.0.1', '2.0.1')).toBe(0);
+    expect(compareSemver('2.0.0', '2.0.1')).toBe(-1);
+    expect(isNewerGameVersion('2.0.2', '2.0.1')).toBe(true);
+    expect(isNewerGameVersion('2.0.1', '2.0.1')).toBe(false);
+    expect(isNewerGameVersion('1.5.19', '2.0.1')).toBe(false);
 
     // Future game_version in Python source produces a clear compatibility warning
     const futurePy = [
       'import time',
       'tank_name = "未来戦車"',
-      'game_version = "2.0.0"',
+      'game_version = "2.1.0"',
       'def on_tick():',
       '  move(speed=50)',
     ].join('\n');
     const parsedFuture = parsePythonSourceToProgram(futurePy, 4, 'relative');
     expect(parsedFuture.ok).toBe(true);
     if (parsedFuture.ok) {
-      expect(parsedFuture.gameVersion).toBe('2.0.0');
-      expect(parsedFuture.warnings?.some((w) => w.includes('2.0.0'))).toBe(true);
+      expect(parsedFuture.gameVersion).toBe('2.1.0');
+      expect(parsedFuture.warnings?.some((w) => w.includes('2.1.0'))).toBe(true);
     }
 
     // Gatekeeper accepts current version cleanly and flags future schema/gameVersion
@@ -3128,12 +3128,12 @@ describe('Learning Mode Lesson 4 missions (4-1 to 4-6) & full 24-mission curricu
     const futureBp: TankBlueprint = {
       ...DEFAULT_PLAYER_BLUEPRINT,
       version: 2,
-      gameVersion: '2.0.0',
+      gameVersion: '2.1.0',
     };
     const futureGate = validateAndRepairBlueprint(futureBp);
     expect(futureGate.isValid).toBe(false);
     expect(futureGate.fixes.some((f) => f.includes('v2'))).toBe(true);
-    expect(futureGate.fixes.some((f) => f.includes('v2.0.0'))).toBe(true);
+    expect(futureGate.fixes.some((f) => f.includes('v2.1.0'))).toBe(true);
 
     // validateAndNormalizeBlueprint delegates repair through gatekeeper and stamps gameVersion
     const rawOutOfRange = JSON.parse(JSON.stringify(DEFAULT_PLAYER_BLUEPRINT)) as TankBlueprint;
